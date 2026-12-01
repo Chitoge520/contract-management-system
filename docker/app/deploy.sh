@@ -89,10 +89,13 @@ fi
 say "1/6 校验并加载镜像"
 VERSION="$(cat "$REL/VERSION")"
 IMG="$REL/$APP-$VERSION.tar"
-[ -f "$IMG" ] || die "找不到镜像文件 $IMG"
-(cd "$REL" && sha256sum -c "$APP-$VERSION.tar.sha256") || die "镜像文件 SHA256 不一致，文件可能损坏或被替换"
-docker load -i "$IMG"
-docker image inspect "$APP:$VERSION" >/dev/null || die "镜像中没有 $APP:$VERSION"
+if [ -f "$IMG" ]; then
+  (cd "$REL" && sha256sum -c "$APP-$VERSION.tar.sha256") || die "镜像文件 SHA256 不一致，文件可能损坏或被替换"
+  docker load -i "$IMG"
+else
+  echo "发布包里没有镜像文件，使用服务器上已有的 $APP:$VERSION（只更新配置和脚本）"
+fi
+docker image inspect "$APP:$VERSION" >/dev/null 2>&1 || die "服务器上没有镜像 $APP:$VERSION"
 if [ -f "$REL/nginx-image.tar" ]; then
   (cd "$REL" && sha256sum -c nginx-image.tar.sha256) || die "nginx 镜像 SHA256 不一致"
   docker load -i "$REL/nginx-image.tar"
@@ -104,23 +107,42 @@ if [ ! -f "$GW/docker-compose.yml" ]; then
   mkdir -p "$GW/conf.d" "$GW/certs"
   cp "$REL/gateway/docker-compose.yml" "$REL/gateway/nginx.conf" "$GW/"
   cp "$REL/gateway/conf.d/README.md" "$GW/conf.d/"
+elif ! cmp -s "$REL/gateway/nginx.conf" "$GW/nginx.conf"; then
+  cp "$GW/nginx.conf" "$GW/nginx.conf.prev_$STAMP"   # checked with nginx -t in step 4, restored if it fails
+  cp "$REL/gateway/nginx.conf" "$GW/nginx.conf"
 fi
 SERVER_NAME="${SERVER_NAME:-$(env_get SERVER_NAME)}"
 SERVER_NAME="${SERVER_NAME:-$(hostname -I | awk '{print $1}')}"
 SERVER_NAME="$(echo "$SERVER_NAME" | tr ' ' ',' | tr -s ',')"     # stored comma-separated: 10.1.2.3,app.local
 if [ ! -f "$GW/certs/server.crt" ]; then
-  say "生成自签名 HTTPS 证书（$SERVER_NAME，有效期 5 年）"
+  # A small intranet CA (until the company has its own): employees install ca.crt once as a trusted root,
+  # and every HTTPS site on this server signed by it is then trusted. The CA key stays on this server (700/600).
+  say "生成内网 CA 和 HTTPS 证书（$SERVER_NAME）"
+  mkdir -p "$GW/ca"; chmod 700 "$GW/ca"
+  if [ ! -f "$GW/ca/ca.key" ]; then
+    openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -sha256 \
+      -keyout "$GW/ca/ca.key" -out "$GW/ca/ca.crt" -subj "/CN=SIPG Bayport Intranet CA ($(hostname))/O=SIPG Bayport" \
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+    chmod 600 "$GW/ca/ca.key"
+  fi
   san=""
   for n in $(echo "$SERVER_NAME" | tr ',' ' '); do
     if [[ "$n" =~ ^[0-9.]+$ ]]; then san="$san,IP:$n"; else san="$san,DNS:$n"; fi
   done
   first="${SERVER_NAME%%,*}"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1825 -sha256 \
-    -keyout "$GW/certs/server.key" -out "$GW/certs/server.crt" \
-    -subj "/CN=$first/O=SIPG Bayport intranet" -addext "subjectAltName=${san#,}" \
-    -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
-  # the key is read by the nginx master (root); the certificate is public (downloadable at /server-cert.crt)
-  chmod 600 "$GW/certs/server.key"; chmod 644 "$GW/certs/server.crt"; chmod 755 "$GW/certs"
+  ext="$(mktemp)"
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "${san#,}" > "$ext"
+  openssl req -new -newkey rsa:2048 -nodes -sha256 -keyout "$GW/certs/server.key" -out "$GW/certs/server.csr" \
+    -subj "/CN=$first/O=SIPG Bayport" >/dev/null 2>&1
+  # 825 days: the longest validity browsers accept for a server certificate
+  openssl x509 -req -in "$GW/certs/server.csr" -CA "$GW/ca/ca.crt" -CAkey "$GW/ca/ca.key" -CAcreateserial \
+    -CAserial "$GW/ca/ca.srl" -days 825 -sha256 -extfile "$ext" -out "$GW/certs/server.crt" >/dev/null 2>&1
+  rm -f "$ext" "$GW/certs/server.csr"
+  cat "$GW/certs/server.crt" "$GW/ca/ca.crt" > "$GW/certs/fullchain.crt"
+  cp "$GW/ca/ca.crt" "$GW/certs/ca.crt"
+  # keys are read by the nginx master (root); the CA certificate is public (downloadable at /ca.crt)
+  chmod 600 "$GW/certs/server.key"; chmod 644 "$GW/certs/server.crt" "$GW/certs/fullchain.crt" "$GW/certs/ca.crt"
+  chmod 755 "$GW/certs"
 fi
 
 # ------------------------------------------------------------------ program folder
@@ -170,6 +192,7 @@ fi
 if ! gw_test_reload; then
   echo "[!] nginx -t 未通过，恢复原配置"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"; else rm -f "$GW/conf.d/$APP.conf"; fi
+  [ -f "$GW/nginx.conf.prev_$STAMP" ] && cp "$GW/nginx.conf.prev_$STAMP" "$GW/nginx.conf"
   gw_test_reload || true
   rollback "$PREV" "$BACKUP"; die "nginx 配置错误，已回退"
 fi
@@ -197,6 +220,6 @@ done
 
 echo
 echo "完成：$APP $VERSION 已上线 → https://$first"
-echo "  首次打开浏览器会提示证书不受信任：在员工电脑上打开 http://$first/server-cert.crt，"
-echo "  安装到“受信任的根证书颁发机构”后提示消失。"
+echo "  员工电脑先打开 http://$first/ca.crt 下载内网 CA 证书，安装到“受信任的根证书颁发机构”，"
+echo "  之后浏览器访问 https://$first 不再提示（证书 825 天后需要用 deploy.sh 重新签发）。"
 echo "  回退到上一版本：bash $DIR/deploy.sh --rollback"

@@ -56,7 +56,7 @@ docker compose up -d
 
 ## HTTPS 证书
 
-第一次部署时自动生成自签名证书（服务器 IP，有效期 5 年）。员工电脑打开 `http://<服务器>/server-cert.crt` 下载，安装到"受信任的根证书颁发机构"，浏览器就不再提示。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/server.crt` 和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
+第一次部署时自动生成一个内网 CA（`~/apps/gateway/ca/`，有效期 10 年）并用它签发服务器证书（服务器 IP，825 天）。员工电脑打开 `http://<服务器>/ca.crt` 下载 CA 证书，双击 → 安装证书 → 本地计算机 → 放到"受信任的根证书颁发机构"，浏览器就不再提示；以后这台服务器上的其他程序用同一个 CA 签发，不用再装。服务器证书到期前删除 `~/apps/gateway/certs/server.crt` 再运行一次 deploy.sh 即可重新签发。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/fullchain.crt`（服务器证书 + 中间证书）和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
 
 ## 更新依赖版本
 
