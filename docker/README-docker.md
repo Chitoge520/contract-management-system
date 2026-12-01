@@ -1,0 +1,69 @@
+# 内网服务器 Docker 部署
+
+按《内网服务器安全开发规范》部署：程序和 nginx 都在 Docker 里，程序端口只绑 `127.0.0.1`，同事统一通过 nginx 用 HTTPS 访问；服务器不需要上外网，也不需要 sudo（运维账号在 docker 组里即可）。
+
+## 服务器上的目录
+
+| 位置 | 内容 |
+|---|---|
+| `~/apps/gateway/` | 这台服务器统一的 HTTPS 入口（nginx，监听 80 / 443）。`conf.d/` 里每个程序一个站点文件，`certs/` 是证书 |
+| `~/apps/contract-register/` | 合同系统：`docker-compose.yml`、`.env`（版本号、端口、服务器名）、脚本 |
+| `~/apps/contract-register/data/` | 全部数据：数据库、合同原件、付款凭证、设置、密钥文件 `secret.key`（权限 700） |
+| `~/backups/contract-register/` | 每日备份（03:00，保留 14 天），`backup.log` 每次写一行 `backup ok` 或 `backup FAILED` |
+
+端口登记：
+
+| 端口 | 用途 | 访问范围 |
+|---|---|---|
+| 80 / 443 | nginx（gateway），80 只跳转到 443 | 内网 |
+| 127.0.0.1:8100 | 合同系统程序 | 仅本机（nginx） |
+
+## 发布一个新版本
+
+1. **在管理员电脑上**（Docker Desktop，能上外网）：本地测试通过后运行
+   `powershell -ExecutionPolicy Bypass -File docker\build_release.ps1`。
+   生成 `docker\dist\contract-register-<版本>\`，里面有程序镜像、nginx 镜像（按官方 digest 拉取）、各自的 `.sha256`，以及部署脚本。
+2. 用该程序的部署密钥上传到服务器 `/tmp`：
+   `scp -i ~/.ssh/contract_register_intranet -r docker\dist\contract-register-<版本> develop@<服务器>:/tmp/`
+3. 在服务器上运行（第一次可以加 `SERVER_NAME=服务器IP`）：
+   `bash /tmp/contract-register-<版本>/deploy.sh`
+
+   脚本依次：核对镜像 SHA256 → 更新前备份 → 启动新版本并检查首页和接口 → 安装 nginx 站点文件，`nginx -t` 通过才重载 → 经 HTTPS 再检查一次。任何一步失败都会自动回到上一版本和更新前的数据。
+4. 从员工电脑实际打开一次，确认能登录、主要页面正常。
+5. 删除 `/tmp/contract-register-<版本>`。
+
+手动回到上一版本：`bash ~/apps/contract-register/deploy.sh --rollback`
+
+## 日常
+
+- 状态和日志：`cd ~/apps/contract-register && docker compose ps`，`docker compose logs -f --tail 100`；或在 Portainer 里看（只看日志、启停，不在 Portainer 里改配置）。
+- 立即备份：`bash ~/apps/contract-register/backup.sh`
+- 恢复演练（上线前一次，以后每季度一次）：`bash ~/apps/contract-register/restore-check.sh`。在临时容器里用最新备份启动，检查数据库完整、能登录，然后自动删除，不影响正在运行的系统。
+- 异地备份：每周把 `~/backups/contract-register/` 里最新的一个文件拷到另一台服务器或共享存储。备份里有密码哈希和密钥，按机密文件保管，不发聊天工具。
+
+## 从备份恢复
+
+```bash
+cd ~/apps/contract-register
+docker compose down
+mv data data.old_$(date +%Y%m%d)
+tar -xzf ~/backups/contract-register/<备份文件>.tar.gz data
+chmod 700 data
+docker compose up -d
+```
+
+`data/secret.key` 必须和数据库一起恢复：设置里保存的 API Key 是用它加密的。
+
+## HTTPS 证书
+
+第一次部署时自动生成自签名证书（服务器 IP，有效期 5 年）。员工电脑打开 `http://<服务器>/server-cert.crt` 下载，安装到"受信任的根证书颁发机构"，浏览器就不再提示。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/server.crt` 和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
+
+## 更新依赖版本
+
+`requirements.lock` 固定了每个 Python 包的版本和 SHA256。改 `requirements.txt` 后在管理员电脑上重新生成：
+
+```
+docker run -i --rm python:3.12-slim-bookworm sh -c "pip install -q pip-tools && cat > /tmp/r.in && cd /tmp && pip-compile -q --generate-hashes --strip-extras -o - r.in" < requirements.txt
+```
+
+Dockerfile 里的基础镜像和 `build_release.ps1` 里的 nginx 都按 digest 固定，升级时换成新版本的官方 digest。

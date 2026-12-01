@@ -271,7 +271,7 @@ mark { background: #FFE9A8; }
 
 /* registration */
 .auth-card .el-form-item { margin-bottom: 14px; }
-.rules { display: flex; gap: 12px; flex-wrap: wrap; width: 100%; }
+.rules { display: flex; gap: 0 12px; flex-wrap: wrap; width: 100%; line-height: 1.6; }
 .rule { font-size: 12px; line-height: 1.6; color: var(--ink-3); width: auto; }
 .el-form-item__content > .rule { width: 100%; }
 .rule.ok { color: var(--green); }

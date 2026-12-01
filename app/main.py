@@ -17,13 +17,44 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import access, agent, auth, captcha, db, llm, payments, pipeline
+from . import access, agent, auth, captcha, db, llm, payments, pipeline, security
 from .auth import current_user, require
 
 STATIC = Path(__file__).resolve().parent / "static"
 ALLOWED = {".pdf", ".docx", ".txt"}
 
-app = FastAPI(title="Contract Management System")
+# no interactive API documentation in production (security standard)
+app = FastAPI(title="Contract Management System", docs_url=None, redoc_url=None, openapi_url=None)
+
+MAX_JSON_BYTES = 5 * 1024 * 1024          # any JSON request
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # one upload request (several files); nginx client_max_body_size matches
+MAX_FILE_BYTES = 50 * 1024 * 1024         # one contract file
+# endpoints that receive files; every other request that changes data must be JSON
+MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$")
+
+
+@app.middleware("http")
+async def _request_guard(request: Request, call_next):
+    """Client IP for the audit log; changes only as JSON (or file uploads where expected); body size limits."""
+    token = security.current_ip.set(security.client_ip(request))
+    try:
+        path = request.url.path
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/"):
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            multipart = ctype == "multipart/form-data"
+            if multipart and not MULTIPART_PATHS.match(path):
+                return JSONResponse({"detail": "Unsupported content type"}, status_code=415)
+            if not multipart and ctype != "application/json":
+                return JSONResponse({"detail": "请求必须是 JSON / Request must be JSON"}, status_code=415)
+            try:
+                length = int(request.headers.get("content-length") or 0)
+            except ValueError:
+                return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
+            if length > (MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
+                return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)
+        return await call_next(request)
+    finally:
+        security.current_ip.reset(token)
 admin = require("admin")
 ai_user = require("ai.use")
 projects_user = require("module.projects")
@@ -36,6 +67,7 @@ def _has(user, perm):
 
 @app.on_event("startup")
 def _startup():
+    security.load_key()   # create the secret key on first start; refuse to start if it is invalid
     db.init()      # creates or upgrades the database (schema.py)
     auth.init()    # built-in roles
     pipeline.start()
@@ -77,7 +109,7 @@ def _name(user):
 def _set_cookie(request: Request, resp: Response, token: str):
     # behind Nginx/HTTPS the cookie is only ever sent over encrypted connections.
     # No max_age: the browser forgets it when it is closed (the server also ends idle logins, see auth.IDLE_MINUTES)
-    secure = request.url.scheme == "https"
+    secure = security.is_https(request)
     resp.set_cookie(auth.SESSION_COOKIE, token, httponly=True, samesite="lax", secure=secure)
 
 
@@ -88,11 +120,20 @@ def _require_captcha(body):
 
 # ---- brute-force protection: too many wrong passwords -> short lockout ----
 _FAILS = {}
-MAX_FAILS, WINDOW_SEC, LOCK_SEC = 8, 15 * 60, 15 * 60
+MAX_FAILS, WINDOW_SEC, LOCK_SEC = 5, 15 * 60, 15 * 60
 
 
 def _client_ip(request: Request):
-    return request.client.host if request.client else "?"
+    return security.client_ip(request)
+
+
+def _unlock(*names):
+    """An administrator's password reset also lifts a lockout for that person."""
+    names = {n.lower() for n in names if n}
+    for k in list(_FAILS):
+        if k.startswith("user:") and k[5:].rsplit("@", 1)[0] in names:
+            _FAILS.pop(k, None)
+            _FAILS.pop("ip:" + k.rsplit("@", 1)[1], None)   # the person's own computer, too
 
 
 def _check_locked(*keys):
@@ -127,8 +168,16 @@ def auth_state(request: Request):
 
 @app.get("/api/auth/captcha")
 def new_captcha():
-    cid, image = captcha.new()
-    return JSONResponse({"id": cid, "image": image}, headers={"Cache-Control": "no-store"})
+    cid = captcha.new()
+    return JSONResponse({"id": cid, "image": f"/api/auth/captcha/{cid}.png"}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/auth/captcha/{cid}.png")
+def captcha_image(cid: str):
+    png = captcha.image(cid)
+    if png is None:
+        raise HTTPException(404, "Not found")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/auth/setup")
@@ -151,6 +200,8 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     _check_locked(*keys)
     _require_captcha(body)
     u = auth.find_login(name)
+    if not u:
+        auth.dummy_check(body.get("password"))   # same time as a real check: unknown accounts cannot be told apart
     if u and u.get("status") == "pending" and auth.check_password(body.get("password") or "", u["password_hash"]):
         raise HTTPException(403, "账号正在等待管理员审核，审核通过后才能登录 / Your account is waiting for administrator approval")
     if not u or not u["active"] or u.get("status") != "active" \
@@ -200,6 +251,12 @@ def register(request: Request, body: dict = Body(...)):
 def logout(request: Request, response: Response):
     token = request.cookies.get(auth.SESSION_COOKIE)
     if token:
+        try:
+            user = auth.current_user(request)
+        except HTTPException:
+            user = None
+        if user:
+            auth.log(user, "logout")
         auth.end_session(token)
     response.delete_cookie(auth.SESSION_COOKIE)
     return {"ok": True}
@@ -209,8 +266,9 @@ def logout(request: Request, response: Response):
 def change_password(response: Response, body: dict = Body(...), user=Depends(current_user)):
     if not auth.check_password(body.get("old_password") or "", user["password_hash"]):
         raise HTTPException(400, "原密码不正确 / Current password is wrong")
-    auth.validate_password(body.get("new_password"))
-    db.ex("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(body["new_password"]), user["id"]))
+    auth.validate_password(body.get("new_password"), old_hash=user["password_hash"])
+    db.ex("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?",
+          (auth.hash_password(body["new_password"]), user["id"]))
     # every login of this user ends, including this one: sign in again with the new password
     db.ex("DELETE FROM sessions WHERE user_id=?", (user["id"],))
     auth.log(user, "password_change")
@@ -264,11 +322,14 @@ def reject_user(uid: int, user=Depends(admin)):
 
 @app.post("/api/users")
 def add_user(body: dict = Body(...), user=Depends(admin)):
+    # a password chosen by the administrator must be changed by the person at the first sign-in
     u = auth.create_user(body.get("username"), body.get("password"), body.get("role") or "viewer", body.get("display_name"),
-                         body.get("employee_no"))
+                         body.get("employee_no"), must_change=True)
     dept_id = body.get("department_id") or None
     if dept_id and not access.department(dept_id):
         raise HTTPException(400, "Department not found")
+    if len(str(body.get("position") or "")) > 50:
+        raise HTTPException(400, "position: 50 characters at most")
     off = sorted({m for m in (body.get("modules_off") or []) if m in auth.MODULES})
     db.ex("UPDATE users SET department_id=?, position=?, modules_off=? WHERE id=?",
           (dept_id, body.get("position") or None, json.dumps(off) if off else None, u["id"]))
@@ -291,6 +352,9 @@ def update_user(uid: int, body: dict = Body(...), user=Depends(admin)):
         changes["role"] = [u["role"], body["role"]]
     if "active" in body and int(bool(body["active"])) != u["active"]:
         changes["active"] = [u["active"], int(bool(body["active"]))]
+    for k, n in (("display_name", 50), ("position", 50)):
+        if len(str(body.get(k) or "")) > n:
+            raise HTTPException(400, f"{k}: {n} characters at most")
     if "display_name" in body and (body["display_name"] or "") != (u["display_name"] or ""):
         changes["display_name"] = [u["display_name"], body["display_name"]]
     if "department_id" in body and (body["department_id"] or None) != u.get("department_id"):
@@ -314,6 +378,8 @@ def update_user(uid: int, body: dict = Body(...), user=Depends(admin)):
                 changes[k] = [u.get(k), v]
     # never lock out the last active admin
     becomes_non_admin = changes.get("role", [None, "admin"])[1] != "admin" or changes.get("active", [1, 1])[1] == 0
+    if uid == user["id"] and ("role" in changes or changes.get("active", [1, 1])[1] == 0):
+        raise HTTPException(400, "不能修改自己的角色或停用自己 / You cannot change your own role or deactivate yourself")
     if u["role"] == "admin" and becomes_non_admin:
         n = db.q("SELECT count(*) n FROM users WHERE role='admin' AND active=1 AND id<>?", (uid,), one=True)["n"]
         if n == 0:
@@ -322,8 +388,10 @@ def update_user(uid: int, body: dict = Body(...), user=Depends(admin)):
         db.ex(f"UPDATE users SET {k}=? WHERE id=?", (json.dumps(v) if k == "modules_off" else v, uid))
     if body.get("password"):
         auth.validate_password(body["password"])
-        db.ex("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(body["password"]), uid))
+        # reset by an administrator: the person must choose a new password at the next sign-in; a lockout is lifted
+        db.ex("UPDATE users SET password_hash=?, must_change_password=1 WHERE id=?", (auth.hash_password(body["password"]), uid))
         db.ex("DELETE FROM sessions WHERE user_id=?", (uid,))
+        _unlock(u.get("username"), u.get("employee_no"))
         changes["password"] = "reset"
     if changes.get("active", [1, 1])[1] == 0:
         db.ex("DELETE FROM sessions WHERE user_id=?", (uid,))
@@ -368,6 +436,8 @@ def add_role(body: dict = Body(...), user=Depends(admin)):
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "角色名称不能为空 / Name required")
+    if len(name) > 30:
+        raise HTTPException(400, "名称最多 30 字 / Name: 30 characters at most")
     if db.q("SELECT 1 FROM roles WHERE lower(name)=lower(?)", (name,), one=True):
         raise HTTPException(400, "角色已存在 / Role already exists")
     import secrets as _s
@@ -386,7 +456,7 @@ def update_role(key: str, body: dict = Body(...), user=Depends(admin)):
         raise HTTPException(404, "Role not found")
     if key == "admin":
         raise HTTPException(400, "管理员角色固定拥有全部权限 / The admin role always has every permission")
-    name = (body.get("name") or r["name"]).strip()
+    name = (body.get("name") or r["name"]).strip()[:30]
     perms = _clean_perms(body.get("permissions", r["permissions"]))
     db.ex("UPDATE roles SET name=?, permissions=? WHERE key=?", (name, json.dumps(perms), key))
     added = [p for p in perms if p not in r["permissions"]]
@@ -425,6 +495,8 @@ def add_department(body: dict = Body(...), user=Depends(admin)):
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "部门名称不能为空 / Name required")
+    if len(name) > 50:
+        raise HTTPException(400, "名称最多 50 字 / Name: 50 characters at most")
     if db.q("SELECT 1 FROM departments WHERE lower(name)=lower(?)", (name,), one=True):
         raise HTTPException(400, "部门已存在 / Department already exists")
     did = db.ex("INSERT INTO departments (name, see_all, created_at) VALUES (?,?,?)",
@@ -438,7 +510,7 @@ def update_department(did: int, body: dict = Body(...), user=Depends(admin)):
     d = access.department(did)
     if not d:
         raise HTTPException(404, "Department not found")
-    name = (body.get("name") or d["name"]).strip()
+    name = (body.get("name") or d["name"]).strip()[:50]
     see_all = 1 if body.get("see_all", d["see_all"]) else 0
     if name.lower() != d["name"].lower() and db.q("SELECT 1 FROM departments WHERE lower(name)=lower(?)", (name,), one=True):
         raise HTTPException(400, "部门已存在 / Department already exists")
@@ -481,6 +553,8 @@ def set_contract_departments(cid: int, body: dict = Body(...), user=Depends(requ
 @app.get("/api/audit")
 def audit(user_q: str = "", action: str = "", contract_id: int = 0, date_from: str = "", date_to: str = "",
           limit: int = 200, offset: int = 0, user=Depends(require("audit.view"))):
+    if user["role"] != "admin":   # security standard: only administrators read the audit log
+        raise HTTPException(403, "没有权限，请联系管理员 / Permission denied")
     sql, args = "FROM audit_log WHERE 1=1", []
     if user["role"] != "admin":
         cond, cargs = access.visible_sql(user, "c")
@@ -520,7 +594,7 @@ def _decorate(rows):
 
 
 @app.get("/api/contracts/{cid}/history")
-def history(cid: int, user=Depends(current_user)):
+def history(cid: int, user=Depends(admin)):
     access.require_view(user, cid)
     rows = db.q("SELECT * FROM audit_log WHERE contract_id=? ORDER BY id DESC", (cid,))
     _decorate(rows)
@@ -669,7 +743,10 @@ async def upload(files: List[UploadFile] = File(...), user=Depends(require("cont
         if ext not in ALLOWED:
             rejected.append({"file": f.filename, "reason": "只支持 PDF、Word（.docx）和 TXT 文件 / Only PDF, Word (.docx) and TXT files"})
             continue
-        content = await f.read()
+        content = await f.read(MAX_FILE_BYTES + 1)
+        if len(content) > MAX_FILE_BYTES:
+            rejected.append({"file": f.filename, "reason": "文件不能超过 50 MB / File larger than 50 MB"})
+            continue
         try:
             check_readable(ext, content)  # damaged files are refused here, before they reach the ledger
         except UnreadableFile as e:
@@ -709,7 +786,17 @@ def get_contract(cid: int, user=Depends(current_user)):
 @app.put("/api/contracts/{cid}")
 def update_contract(cid: int, body: dict = Body(...), user=Depends(require("contract.edit"))):
     row = _get(cid, user)
+    # edit conflict: the page sends the modification time it loaded; someone else saved in between -> refuse
+    base = body.get("base_updated_at")
+    if base and row.get("updated_at") and base != row["updated_at"]:
+        raise HTTPException(409, "这份合同已被别人修改，请刷新后再编辑 / Someone else changed this contract, reload and edit again")
+    if "lifecycle_status" in body and body["lifecycle_status"] not in ("draft", "active", "completed", "terminated"):
+        raise HTTPException(400, "Invalid contract status")
+    if len(body.get("notes") or "") > 5000:
+        raise HTTPException(400, "备注不能超过 5000 字 / Notes: 5000 characters at most")
     if "data" in body and body["data"] is not None:
+        if not isinstance(body["data"], dict):
+            raise HTTPException(400, "Invalid data")
         _require_idle(row)  # notes and contract status may still be changed while the AI is working
         old = json.loads(row["data_json"]) if row.get("data_json") else {}
         changes = auth.diff(old, body["data"])
@@ -736,8 +823,10 @@ def confirm(cid: int, user=Depends(require("contract.review"))):
     _require_idle(row)
     if not row.get("data_json"):
         raise HTTPException(400, "Nothing to confirm")
-    db.ex("UPDATE contracts SET status='confirmed', confirmed_at=?, confirmed_by=?, updated_at=? WHERE id=?",
-          (db.now(), _name(user), db.now(), cid))
+    # conditional update: only a contract that is still waiting for review can be confirmed (two reviewers at once)
+    if not db.ex_count("UPDATE contracts SET status='confirmed', confirmed_at=?, confirmed_by=?, updated_at=? "
+                       "WHERE id=? AND status='review'", (db.now(), _name(user), db.now(), cid)):
+        raise HTTPException(409, "合同状态已变化，请刷新 / The contract status has changed, reload the page")
     auth.log(user, "confirm", cid)
     return get_contract(cid, user)
 
@@ -745,7 +834,9 @@ def confirm(cid: int, user=Depends(require("contract.review"))):
 @app.post("/api/contracts/{cid}/unconfirm")
 def unconfirm(cid: int, user=Depends(require("contract.review"))):
     _require_idle(_get(cid, user))
-    db.ex("UPDATE contracts SET status='review', confirmed_at=NULL, confirmed_by=NULL, updated_at=? WHERE id=?", (db.now(), cid))
+    if not db.ex_count("UPDATE contracts SET status='review', confirmed_at=NULL, confirmed_by=NULL, updated_at=? "
+                       "WHERE id=? AND status='confirmed'", (db.now(), cid)):
+        raise HTTPException(409, "合同状态已变化，请刷新 / The contract status has changed, reload the page")
     auth.log(user, "unconfirm", cid)
     return get_contract(cid, user)
 
@@ -781,9 +872,11 @@ def get_file(cid: int, download: int = 0, user=Depends(current_user)):
     if download and "contract.download" not in auth.perms_of(user):
         raise HTTPException(403, "没有下载原件的权限 / Permission denied")
     if download:
-        return FileResponse(path, media_type=media, filename=row["file_name"])
+        auth.log(user, "download", cid, {"file": row["file_name"]})
+        return FileResponse(path, media_type=media, filename=row["file_name"], headers={"X-Content-Type-Options": "nosniff"})
     return FileResponse(path, media_type=media,
-                        headers={"Content-Disposition": "inline; filename*=UTF-8''contract" + path.suffix})
+                        headers={"Content-Disposition": "inline; filename*=UTF-8''contract" + path.suffix,
+                                 "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/contracts/{cid}/pages")
@@ -1301,7 +1394,7 @@ def _public_cfg(cfg):
     c = dict(cfg)
     key = c.get("api_key") or ""
     c["api_key_set"] = bool(key)
-    c["api_key"] = (key[:3] + "…" + key[-4:]) if len(key) > 8 else ("…" if key else "")
+    c["api_key"] = ("…" + key[-4:]) if len(key) > 8 else ("…" if key else "")   # only the last 4 characters
     return c
 
 
@@ -1313,7 +1406,10 @@ def get_settings(user=Depends(admin)):
 @app.put("/api/settings")
 def put_settings(body: dict = Body(...), user=Depends(admin)):
     before = llm.load_config()
-    cfg = llm.save_config(body)
+    try:
+        cfg = llm.save_config(body)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
     changed = {k: [before.get(k), cfg.get(k)] for k in cfg if k != "api_key" and before.get(k) != cfg.get(k)}
     if before.get("api_key") != cfg.get("api_key"):
         changed["api_key"] = "changed"
@@ -1326,7 +1422,7 @@ def put_settings(body: dict = Body(...), user=Depends(admin)):
 def test_settings(body: dict = Body(default={}), user=Depends(admin)):
     cfg = llm.load_config()
     for k, v in (body or {}).items():
-        if v not in (None, "", "__keep__"):
+        if v not in (None, "", "__keep__") and k in llm.DEFAULT_CONFIG:
             cfg[k] = v
     try:
         out = llm.test_connection(cfg)

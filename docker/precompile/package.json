@@ -1,0 +1,11 @@
+{
+  "name": "contract-register-precompile",
+  "private": true,
+  "description": "Build step for the Docker image: compiles the Vue templates in app.js ahead of time so the page runs without 'unsafe-eval' under a strict Content-Security-Policy.",
+  "type": "module",
+  "dependencies": {
+    "@vue/compiler-dom": "3.5.13",
+    "acorn": "8.14.0",
+    "vue": "3.5.13"
+  }
+}
