@@ -114,7 +114,9 @@ fi
 SERVER_NAME="${SERVER_NAME:-$(env_get SERVER_NAME)}"
 SERVER_NAME="${SERVER_NAME:-$(hostname -I | awk '{print $1}')}"
 SERVER_NAME="$(echo "$SERVER_NAME" | tr ' ' ',' | tr -s ',')"     # stored comma-separated: 10.1.2.3,app.local
+CERT_NEW=0
 if [ ! -f "$GW/certs/server.crt" ]; then
+  CERT_NEW=1
   # A small intranet CA (until the company has its own): employees install ca.crt once as a trusted root,
   # and every HTTPS site on this server signed by it is then trusted. The CA key stays on this server (700/600).
   say "生成内网 CA 和 HTTPS 证书（$SERVER_NAME）"
@@ -185,14 +187,16 @@ say "4/6 nginx 配置"
 names="$(echo "$SERVER_NAME" | tr ',' ' ')"
 sed -e "s|__SERVER_NAME__|$names|g" -e "s|__APP_PORT__|$PORT|g" "$DIR/nginx-site.conf" > "$GW/conf.d/$APP.conf"
 cp "$DIR/nginx-proxy.conf" "$GW/conf.d/$APP.proxy"
-if ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
-  (cd "$GW" && docker compose up -d)
+if [ "$CERT_NEW" = 1 ] || ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
+  # (re)create the container so it sees the certificate folder as it is now
+  (cd "$GW" && docker compose up -d --force-recreate)
   sleep 2
 fi
 if ! gw_test_reload; then
   echo "[!] nginx -t 未通过，恢复原配置"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"; else rm -f "$GW/conf.d/$APP.conf"; fi
   [ -f "$GW/nginx.conf.prev_$STAMP" ] && cp "$GW/nginx.conf.prev_$STAMP" "$GW/nginx.conf"
+  (cd "$GW" && docker compose up -d) >/dev/null 2>&1 || true
   gw_test_reload || true
   rollback "$PREV" "$BACKUP"; die "nginx 配置错误，已回退"
 fi
