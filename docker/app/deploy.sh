@@ -29,7 +29,7 @@ docker info >/dev/null 2>&1 || die "当前账号不能使用 Docker（需要在 
 docker compose version >/dev/null 2>&1 || die "缺少 docker compose 插件"
 command -v curl >/dev/null || die "缺少 curl"
 
-env_get() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+env_get() { { grep -E "^$1=" "$DIR/.env" 2>/dev/null || true; } | tail -1 | cut -d= -f2-; }
 env_set() {   # env_set KEY VALUE  (creates or replaces one line in .env)
   touch "$DIR/.env"; chmod 600 "$DIR/.env"
   if grep -qE "^$1=" "$DIR/.env"; then sed -i "s|^$1=.*|$1=$2|" "$DIR/.env"; else echo "$1=$2" >> "$DIR/.env"; fi
@@ -119,12 +119,16 @@ if [ ! -f "$GW/certs/server.crt" ]; then
     -keyout "$GW/certs/server.key" -out "$GW/certs/server.crt" \
     -subj "/CN=$first/O=SIPG Bayport intranet" -addext "subjectAltName=${san#,}" \
     -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
-  chmod 600 "$GW/certs/server.key"; chmod 644 "$GW/certs/server.crt"; chmod 700 "$GW/certs"
+  # the key is read by the nginx master (root); the certificate is public (downloadable at /server-cert.crt)
+  chmod 600 "$GW/certs/server.key"; chmod 644 "$GW/certs/server.crt"; chmod 755 "$GW/certs"
 fi
 
 # ------------------------------------------------------------------ program folder
 mkdir -p "$DIR/data"
 chmod 700 "$DIR" "$DIR/data"
+if [ "$(stat -c %u "$DIR/data")" != 1000 ]; then   # the program runs as uid 1000 inside the container
+  docker run --rm --user 0 --entrypoint chown -v "$DIR/data:/d" "$APP:$VERSION" -R 1000:1000 /d
+fi
 cp "$REL/docker-compose.yml" "$REL/backup.sh" "$REL/restore-check.sh" "$REL/deploy.sh" "$REL/nginx-site.conf" \
    "$REL/nginx-proxy.conf" "$REL/README-docker.md" "$DIR/"
 env_set SERVER_NAME "$SERVER_NAME"
@@ -183,11 +187,11 @@ env_set APP_VERSION_PREV "$PREV"
 # ------------------------------------------------------------------ 6. daily backup
 say "6/6 每日备份"
 line="0 3 * * * bash $DIR/backup.sh >/dev/null 2>&1"
-( crontab -l 2>/dev/null | grep -v "$DIR/backup.sh" ; echo "$line" ) | crontab -
+{ { crontab -l 2>/dev/null || true; } | { grep -v "$DIR/backup.sh" || true; }; echo "$line"; } | crontab -
 echo "每天 03:00 备份到 ~/backups/$APP（保留 14 天，日志 ~/backups/$APP/backup.log）"
 
 # keep the current and the previous image, drop older ones
-for img in $(docker image ls "$APP" --format '{{.Tag}}' | grep -vxF -e "$VERSION" -e "${PREV:-none}"); do
+for img in $(docker image ls "$APP" --format '{{.Tag}}' | { grep -vxF -e "$VERSION" -e "${PREV:-none}" || true; }); do
   docker image rm "$APP:$img" >/dev/null 2>&1 || true
 done
 
