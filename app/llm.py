@@ -32,24 +32,69 @@ DEFAULT_CONFIG = {"provider": "deepseek", "base_url": PROVIDERS["deepseek"]["bas
 MAX_INPUT_CHARS = 180_000
 
 
-def load_config():
-    cfg = dict(DEFAULT_CONFIG)
+def _read_file():
     if CONFIG_PATH.exists():
         try:
-            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             pass
+    return {}
+
+
+def _write_file(stored):
+    tmp = CONFIG_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(stored, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, CONFIG_PATH)
+
+
+def load_config():
+    """Settings with the API key decrypted (for use inside the server only, never sent to the browser).
+    The key is stored encrypted with the installation's secret (security.py); a plain key left by an older
+    version is encrypted the first time the settings are read."""
+    from . import security
+    stored = _read_file()
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(stored)
+    key = stored.get("api_key") or ""
+    if key and not security.is_encrypted(key):
+        stored["api_key"] = security.encrypt(key)
+        _write_file(stored)
+    elif key:
+        try:
+            key = security.decrypt(key)
+        except ValueError:
+            key = ""   # secret key file replaced: the API key has to be entered again
+    cfg["api_key"] = key
     return cfg
 
 
+def check_base_url(url):
+    """The model API is called by the server itself: https only, never localhost or internal addresses."""
+    from . import security
+    try:
+        security.check_outbound_url(url)
+    except ValueError as e:
+        raise RuntimeError(str(e))
+
+
 def save_config(new):
+    from . import security
     cfg = load_config()
+    old_url = cfg.get("base_url")
     for k in DEFAULT_CONFIG:
         if k in new and new[k] is not None:
             if k == "api_key" and new[k] == "__keep__":
                 continue
             cfg[k] = new[k]
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    if cfg.get("base_url") != old_url:
+        check_base_url(cfg["base_url"])
+    stored = dict(cfg)
+    stored["api_key"] = security.encrypt(cfg.get("api_key") or "")
+    _write_file(stored)
     return cfg
 
 
@@ -151,6 +196,7 @@ def chat(messages, cfg=None, json_mode=True, max_tokens=None):
         return Path(fake).read_text(encoding="utf-8")
     if not cfg.get("api_key"):
         raise RuntimeError("未配置 API Key，请到“设置”页面填写 / API key not configured (Settings)")
+    check_base_url(cfg["base_url"])
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     payload = {"model": cfg["model"], "messages": messages, "temperature": 0,
                "max_tokens": max_tokens or int(cfg.get("max_tokens") or 8192)}
@@ -194,6 +240,7 @@ def chat_stream(messages, tools=None, cfg=None, max_tokens=4096, cancel=None):
         return
     if not cfg.get("api_key"):
         raise RuntimeError("未配置 API Key，请联系管理员在“设置”中填写 / API key not configured")
+    check_base_url(cfg["base_url"])
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     payload = {"model": cfg.get("chat_model") or cfg["model"], "messages": messages, "temperature": 0.2,
                "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}

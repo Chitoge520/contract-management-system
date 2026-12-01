@@ -342,7 +342,19 @@ def step_modules(c):
             c.execute("UPDATE roles SET permissions=? WHERE key=?", (json.dumps(add + perms), r["key"]))
 
 
-MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules]
+# ---------------------------------------------------------------- step 7
+# Security standard: the client IP on every audit entry; a password set by an administrator must be changed at the
+# next sign-in; contract edits carry the time the editor opened them (edit conflicts).
+def step_security(c):
+    if "ip" not in _columns(c, "audit_log"):
+        c.execute("ALTER TABLE audit_log ADD COLUMN ip TEXT")
+    if "must_change_password" not in _columns(c, "users"):
+        c.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts)")
+
+
+MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
+              step_security]
 LATEST = len(MIGRATIONS)
 
 

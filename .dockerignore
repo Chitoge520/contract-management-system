@@ -1,0 +1,14 @@
+.git
+.venv
+data
+tests
+**/node_modules
+**/__pycache__
+docker/dist
+*.pdf
+*.docx
+*.txt
+!requirements.txt
+*.key
+*.log
+.env

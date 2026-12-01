@@ -184,6 +184,8 @@ def _clean(body):
                 raise HTTPException(400, "Invalid status")
         else:
             v = (str(v).strip() if v is not None else "") or None
+            if v and len(v) > 1000:
+                raise HTTPException(400, "内容太长（最多 1000 字）/ Text too long (1000 characters at most)")
         out[k] = v
     return out
 

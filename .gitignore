@@ -13,3 +13,7 @@ pip.log
 
 # automated tests stay local, not uploaded
 tests/
+
+# build tools for the Docker image
+node_modules/
+docker/dist/

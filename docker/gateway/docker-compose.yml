@@ -1,0 +1,27 @@
+# The server's HTTPS entrance: one nginx for every program on this server (~/apps/gateway).
+# Each program puts its own site file into conf.d/ and listens only on 127.0.0.1; nginx is the only thing
+# that faces the network (ports 80 and 443).
+#   docker compose up -d                                   start
+#   docker compose exec nginx nginx -t                     check the configuration
+#   docker compose exec nginx nginx -s reload              apply a changed configuration (only after nginx -t)
+name: gateway
+
+services:
+  nginx:
+    # official nginx 1.28.3 image. build_release.ps1 pulls it by its official digest
+    # sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 and ships it with a SHA256 check
+    image: nginx:1.28.3-alpine
+    pull_policy: never
+    restart: unless-stopped
+    # host network: nginx sees the visitor's real address and reaches programs on 127.0.0.1:<port>
+    network_mode: host
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./conf.d:/etc/nginx/conf.d:ro
+      - ./certs:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD", "nginx", "-t", "-q"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    mem_limit: 256m

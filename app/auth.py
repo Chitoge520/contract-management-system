@@ -107,6 +107,18 @@ def hash_password(pw: str) -> str:
     return f"pbkdf2${salt}${h}"
 
 
+_DUMMY_HASH = None
+
+
+def dummy_check(pw: str):
+    """Spend the same time as a real password check, so a wrong account name cannot be told from a wrong password."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(12))
+    check_password(pw or "", _DUMMY_HASH)
+    return False
+
+
 def check_password(pw: str, stored: str) -> bool:
     try:
         _, salt, h = stored.split("$")
@@ -116,11 +128,20 @@ def check_password(pw: str, stored: str) -> bool:
     return hmac.compare_digest(calc, h)
 
 
-def validate_password(pw: str):
+PASSWORD_MIN = 10
+PASSWORD_RULE = ("密码至少 10 位，且必须同时包含大写字母、小写字母、数字和符号 / Password needs at least 10 characters "
+                 "with upper-case and lower-case letters, digits and symbols")
+
+
+def validate_password(pw: str, old_hash: str = None):
+    """Password strength (intranet and internet standards together): 10+ characters with upper case, lower case,
+    digits and symbols; a new password must differ from the current one."""
     import re
-    if not pw or len(pw) < 10 or not re.search(r"[A-Za-z]", pw) or not re.search(r"\d", pw):
-        raise HTTPException(400, "密码至少 10 位，且需同时包含字母和数字 / "
-                                 "Password needs at least 10 characters with both letters and digits")
+    if not pw or len(pw) < PASSWORD_MIN or len(pw) > 128 or not re.search(r"[A-Z]", pw) or not re.search(r"[a-z]", pw) \
+            or not re.search(r"\d", pw) or not re.search(r"[^A-Za-z0-9]", pw) or re.search(r"\s", pw):
+        raise HTTPException(400, PASSWORD_RULE)
+    if old_hash and check_password(pw, old_hash):
+        raise HTTPException(400, "新密码不能与原密码相同 / The new password must differ from the current one")
 
 
 # ---------------- field rules ----------------
@@ -157,6 +178,7 @@ def public_user(u):
     out = {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "created_at", "last_login",
                                   "department_id", "position", "ai_daily_questions", "ai_daily_tokens",
                                   "employee_no", "status")}
+    out["must_change_password"] = bool(u.get("must_change_password"))
     dept = db.q("SELECT name, see_all FROM departments WHERE id=?", (u.get("department_id"),), one=True) \
         if u.get("department_id") else None
     out["department_name"] = dept["name"] if dept else None
@@ -183,7 +205,8 @@ def _username_from_employee_no(employee_no):
     return name
 
 
-def create_user(username, password, role="viewer", display_name=None, employee_no=None, status="active"):
+def create_user(username, password, role="viewer", display_name=None, employee_no=None, status="active",
+                must_change=False):
     employee_no = normalize_employee_no(employee_no)
     validate_employee_no(employee_no)
     username = (username or "").strip()
@@ -194,9 +217,13 @@ def create_user(username, password, role="viewer", display_name=None, employee_n
     if not db.q("SELECT 1 FROM roles WHERE key=?", (role,), one=True):
         raise HTTPException(400, "Invalid role")
     validate_password(password)
-    uid = db.ex("INSERT INTO users (username, display_name, password_hash, role, active, created_at, employee_no, status) "
-                "VALUES (?,?,?,?,1,?,?,?)",
-                (username, (display_name or "").strip() or username, hash_password(password), role, db.now(), employee_no, status))
+    display_name = (display_name or "").strip()
+    if len(display_name) > 50:
+        raise HTTPException(400, "姓名不能超过 50 个字 / Name: 50 characters at most")
+    uid = db.ex("INSERT INTO users (username, display_name, password_hash, role, active, created_at, employee_no, status, "
+                "must_change_password) VALUES (?,?,?,?,1,?,?,?,?)",
+                (username, display_name or username, hash_password(password), role, db.now(), employee_no, status,
+                 1 if must_change else 0))
     return db.q("SELECT * FROM users WHERE id=?", (uid,), one=True)
 
 
@@ -232,6 +259,10 @@ def end_session(token):
     db.ex("DELETE FROM sessions WHERE token=?", (token,))
 
 
+# a person whose password was set by an administrator can only reach these until they change it
+PASSWORD_CHANGE_PATHS = {"/api/auth/state", "/api/auth/password", "/api/auth/logout"}
+
+
 def current_user(request: Request):
     token = request.cookies.get(SESSION_COOKIE)
     if token:
@@ -239,6 +270,8 @@ def current_user(request: Request):
                    "WHERE s.token=? AND s.expires_at>=? AND coalesce(s.last_seen, s.created_at)>=? "
                    "AND u.active=1 AND u.status='active'", (token, db.now(), _idle_cutoff()), one=True)
         if row:
+            if row.get("must_change_password") and request.url.path not in PASSWORD_CHANGE_PATHS:
+                raise HTTPException(403, "请先修改初始密码 / Please change your password first")
             # an open page keeps polling, which keeps the login alive; write at most once a minute
             if (row.pop("session_last_seen") or "") < _ts(datetime.now() - timedelta(seconds=60)):
                 db.ex("UPDATE sessions SET last_seen=? WHERE token=?", (db.now(), token))
@@ -265,11 +298,13 @@ def contract_label(cid):
 
 
 def log(user, action, contract_id=None, detail=None, label=None):
-    db.ex("INSERT INTO audit_log (ts, user_id, username, action, contract_id, contract_label, detail) VALUES (?,?,?,?,?,?,?)",
+    from .security import current_ip
+    db.ex("INSERT INTO audit_log (ts, user_id, username, action, contract_id, contract_label, detail, ip) "
+          "VALUES (?,?,?,?,?,?,?,?)",
           (db.now(), user["id"] if user else None,
            (user.get("display_name") or user.get("username")) if user else None,
            action, contract_id, label or (contract_label(contract_id) if contract_id else None),
-           json.dumps(detail, ensure_ascii=False) if detail is not None else None))
+           json.dumps(detail, ensure_ascii=False) if detail is not None else None, current_ip.get()))
 
 
 def _flatten(obj, prefix="", out=None):

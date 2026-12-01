@@ -94,6 +94,14 @@ def ex(sql, args=()):
         return cur.lastrowid
 
 
+def ex_count(sql, args=()):
+    """Run an UPDATE/DELETE and return how many rows it changed (for conditional state changes)."""
+    with _lock, connect() as c:
+        cur = c.execute(sql, args)
+        c.commit()
+        return cur.rowcount
+
+
 def set_status(cid, status, progress=None, error=None):
     ex("UPDATE contracts SET status=?, progress=?, error=?, updated_at=? WHERE id=?",
        (status, progress, error, now(), cid))

@@ -21,7 +21,7 @@ const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
 const ACTIONS = ['modules', 'project', 'project_create', 'project_update', 'project_delete', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
-  'lifecycle_status', 'notes', 'login', 'login_failed', 'setup', 'user_create', 'user_update', 'password_change', 'settings', 'export', 'backup'];
+  'lifecycle_status', 'notes', 'login', 'logout', 'download', 'login_failed', 'setup', 'user_create', 'user_update', 'password_change', 'settings', 'export', 'backup'];
 // permission check: 'admin' = administrators; otherwise a permission key such as 'contract.upload'
 const can = p => !!store.user && (p === 'admin' ? store.user.role === 'admin' : (store.user.permissions || []).includes(p));
 
@@ -35,20 +35,56 @@ function num(v) {
   const x = Number(String(v).replace(/[^0-9.\-]/g, ''));
   return isNaN(x) ? null : x;
 }
-function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-function highlight(text, q) {
-  let s = esc(text);
-  (q || '').split(/\s+/).filter(Boolean).forEach(w => {
-    const re = new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    s = s.replace(re, m => '<mark>' + m + '</mark>');
-  });
-  return s;
+// password rule shown while typing; the server checks the same (auth.validate_password)
+function pwRules(pw) {
+  pw = pw || '';
+  return { len: pw.length >= 10, upper: /[A-Z]/.test(pw), lower: /[a-z]/.test(pw), digit: /\d/.test(pw),
+           symbol: /[^A-Za-z0-9\s]/.test(pw), nospace: !/\s/.test(pw) };
 }
+function pwOk(pw) { const r = pwRules(pw); return r.len && r.upper && r.lower && r.digit && r.symbol && r.nospace; }
+const PwRules = {
+  mixins: [], props: ['pw'],
+  setup(props) { const r = computed(() => pwRules(props.pw)); return { r, t }; },
+  template: `<div class="rules">
+    <span class="rule" :class="{ ok: r.len }">{{ r.len ? '✓' : '•' }} {{ t('ruleLen') }}</span>
+    <span class="rule" :class="{ ok: r.upper }">{{ r.upper ? '✓' : '•' }} {{ t('ruleUpper') }}</span>
+    <span class="rule" :class="{ ok: r.lower }">{{ r.lower ? '✓' : '•' }} {{ t('ruleLower') }}</span>
+    <span class="rule" :class="{ ok: r.digit }">{{ r.digit ? '✓' : '•' }} {{ t('ruleDigit') }}</span>
+    <span class="rule" :class="{ ok: r.symbol }">{{ r.symbol ? '✓' : '•' }} {{ t('ruleSymbol') }}</span>
+    <span v-if="!r.nospace" class="rule bad">✗ {{ t('ruleNoSpace') }}</span>
+  </div>`,
+};
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+// Highlighted text built from template nodes (auto-escaped) — no v-html for content from contracts or users.
+function hlParts(text, words, redact) {
+  text = text == null ? '' : String(text);
+  const pats = (words || []).filter(Boolean).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (redact) pats.unshift('\\[REDACTED\\]');
+  if (!pats.length) return [{ t: text }];
+  const re = new RegExp(pats.join('|'), 'gi');
+  const out = []; let last = 0; let m;
+  while ((m = re.exec(text)) !== null) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    if (m.index > last) out.push({ t: text.slice(last, m.index) });
+    out.push(redact && m[0] === '[REDACTED]' ? { t: m[0], r: true } : { t: m[0], m: true });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ t: text.slice(last) });
+  return out;
+}
+const HL = {
+  props: { text: [String, Number], words: Array, redact: Boolean },
+  setup(props) { return { parts: computed(() => hlParts(props.text, props.words, props.redact)) }; },
+  template: `<span><template v-for="(p, i) in parts" :key="i"><mark v-if="p.m">{{ p.t }}</mark><span v-else-if="p.r" class="redacted">{{ p.t }}</span><template v-else>{{ p.t }}</template></template></span>`,
+};
 async function api(path, opts = {}) {
   const o = Object.assign({}, opts);
-  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers = { 'Content-Type': 'application/json' }; delete o.json; }
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); delete o.json; }
+  // the server accepts changes only as JSON (security standard); bodyless POST/PUT/DELETE send it too
+  if (o.method && o.method !== 'GET' && !(o.body instanceof FormData)) o.headers = Object.assign({ 'Content-Type': 'application/json' }, o.headers || {});
   const r = await fetch(path, o);
   if (r.status === 401 && !path.startsWith('/api/auth/')) { store.user = null; throw new Error(t('loginTitle')); }
+  if (r.status === 403 && store.user && store.user.must_change_password) throw new Error(t('mustChangePw'));
   if (!r.ok) {
     let msg = r.status + '';
     try { const j = await r.json(); msg = j.detail || JSON.stringify(j); } catch (e) {}
@@ -293,7 +329,7 @@ function otherTabOpen() {
 
 // ---------- login / setup ----------
 const AuthView = {
-  mixins: [mixin],
+  mixins: [mixin], components: { PwRules },
   setup() {
     // mode: login | register | done (registration submitted); first run uses the setup form
     const mode = ref('login');
@@ -306,16 +342,14 @@ const AuthView = {
     }
     onMounted(() => { if (!store.needsSetup) loadCaptcha(); });
     const rules = computed(() => ({
-      len: f.password.length >= 10,
-      letter: /[A-Za-z]/.test(f.password),
-      digit: /\d/.test(f.password),
+      pw: pwOk(f.password),
       same: !!f.password && f.password === f.password2,
       emp: /^[A-Za-z0-9-]{1,32}$/.test(f.employee_no.trim()),
     }));
     const isForm = computed(() => store.needsSetup || mode.value === 'register');
     const formOk = computed(() => {
       const r = rules.value;
-      return r.len && r.letter && r.digit && r.same && r.emp && !!f.display_name.trim();
+      return r.pw && r.same && r.emp && !!f.display_name.trim();
     });
     function reset() { Object.assign(f, { account: '', password: '', password2: '', display_name: '', employee_no: '', captcha: '' }); }
     function switchTo(m) { mode.value = m; reset(); if (m !== 'done') loadCaptcha(); }
@@ -371,11 +405,7 @@ const AuthView = {
           </template>
           <el-form-item :label="t('password')">
             <el-input v-model="f.password" type="password" show-password :autocomplete="isForm ? 'new-password' : 'current-password'" />
-            <div v-if="isForm" class="rules">
-              <span class="rule" :class="{ ok: rules.len }">{{ rules.len ? '✓' : '•' }} {{ t('ruleLen') }}</span>
-              <span class="rule" :class="{ ok: rules.letter }">{{ rules.letter ? '✓' : '•' }} {{ t('ruleLetter') }}</span>
-              <span class="rule" :class="{ ok: rules.digit }">{{ rules.digit ? '✓' : '•' }} {{ t('ruleDigit') }}</span>
-            </div>
+            <PwRules v-if="isForm" :pw="f.password" />
           </el-form-item>
           <el-form-item v-if="isForm" :label="t('passwordAgain')">
             <el-input v-model="f.password2" type="password" show-password autocomplete="new-password" />
@@ -392,8 +422,8 @@ const AuthView = {
         </el-form>
         <div class="auth-foot">
           <template v-if="!store.needsSetup">
-            <span v-if="mode === 'login'" class="muted">{{ t('noAccount') }} <a href="javascript:void 0" @click="switchTo('register')">{{ t('registerBtn') }}</a></span>
-            <span v-else class="muted">{{ t('haveAccount') }} <a href="javascript:void 0" @click="switchTo('login')">{{ t('backToLogin') }}</a></span>
+            <span v-if="mode === 'login'" class="muted">{{ t('noAccount') }} <a href="#" @click.prevent="switchTo('register')">{{ t('registerBtn') }}</a></span>
+            <span v-else class="muted">{{ t('haveAccount') }} <a href="#" @click.prevent="switchTo('login')">{{ t('backToLogin') }}</a></span>
           </template>
           <button class="lang-link" type="button" @click="toggleLang">{{ t('lang') }}</button>
         </div>
@@ -404,13 +434,13 @@ const AuthView = {
 
 // ---------- search results grouped by contract ----------
 const SearchResults = {
-  mixins: [mixin], props: { rows: Array, q: String },
+  mixins: [mixin], components: { HL }, props: { rows: Array, q: String },
   setup(props) {
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
-    function hl(s) { return highlight(s, props.q); }
+    const words = computed(() => (props.q || '').split(/\s+/).filter(Boolean));
     function open(r, query) { go('detail', r.id, Object.assign({ q: props.q }, query || {})); }
     function empty(h) { return !h || (!h.items.length && !h.terms.length && !h.page_total); }
-    return { titleOf, hl, open, empty };
+    return { titleOf, words, open, empty };
   },
   template: `
   <div class="results">
@@ -419,10 +449,10 @@ const SearchResults = {
       <div class="result-head" @click="open(r)">
         <div class="result-title">
           <span class="mono-ish" v-if="r.contract_no">{{ r.contract_no }}</span>
-          <b v-html="hl(titleOf(r))"></b>
+          <b><HL :text="titleOf(r)" :words="words" /></b>
         </div>
         <div class="meta-row">
-          <span v-html="hl(r.party_b || '')"></span>
+          <HL :text="r.party_b || ''" :words="words" />
           <el-tag v-if="r.contract_type" type="info" effect="plain" size="small">{{ t('t_' + r.contract_type) }}</el-tag>
           <el-tag :type="statusTag(r.status)" size="small">{{ t('s_' + r.status) }}</el-tag>
           <span class="num" v-if="r.total_amount != null">{{ fmt(r.total_amount, r.currency) }}</span>
@@ -431,8 +461,8 @@ const SearchResults = {
       <div class="hit-group" v-if="r.hits.items.length">
         <div class="hit-label">{{ t('hitItems') }} ({{ r.hits.items.length }})</div>
         <div v-for="it in r.hits.items" :key="'i' + it.index" class="hit" @click="open(r, { tab: 'amounts', item: it.index, p: it.page || '' })">
-          <div class="hit-main"><span v-html="hl(it.name)"></span><span class="muted small" v-if="it.name_zh"> · <span v-html="hl(it.name_zh)"></span></span>
-            <div class="muted small" v-if="it.description" v-html="hl(it.description)"></div></div>
+          <div class="hit-main"><HL :text="it.name" :words="words" /><span class="muted small" v-if="it.name_zh"> · <HL :text="it.name_zh" :words="words" /></span>
+            <div class="muted small" v-if="it.description"><HL :text="it.description" :words="words" /></div></div>
           <span class="num hit-amt">{{ fmt(it.amount, it.currency || r.currency) }}</span>
           <span class="pg" v-if="it.page">p.{{ it.page }}</span>
         </div>
@@ -440,15 +470,15 @@ const SearchResults = {
       <div class="hit-group" v-if="r.hits.terms.length">
         <div class="hit-label">{{ t('hitTerms') }} ({{ r.hits.terms.length }})</div>
         <div v-for="(x, i) in r.hits.terms.slice(0, 5)" :key="'t' + i" class="hit" @click="open(r, { tab: x.tab, p: x.page || '' })">
-          <div class="hit-main"><b v-html="hl(x.kind.startsWith('summary') || x.kind.startsWith('scope') ? t('f_' + x.kind) : x.title)"></b>
-            <div class="muted small" v-html="hl(x.text)"></div></div>
+          <div class="hit-main"><b><HL :text="x.kind.startsWith('summary') || x.kind.startsWith('scope') ? t('f_' + x.kind) : x.title" :words="words" /></b>
+            <div class="muted small"><HL :text="x.text" :words="words" /></div></div>
           <span class="pg" v-if="x.page">p.{{ x.page }}</span>
         </div>
       </div>
       <div class="hit-group" v-if="r.hits.page_total">
         <div class="hit-label">{{ t('hitPages') }} · {{ t('pagesMatched', { n: r.hits.page_total }) }}</div>
         <div v-for="p in r.hits.pages" :key="'p' + p.page" class="hit" @click="open(r, { tab: 'source', p: p.page })">
-          <div class="hit-main small" v-html="hl(p.text)"></div>
+          <div class="hit-main small"><HL :text="p.text" :words="words" /></div>
           <span class="pg">p.{{ p.page }}</span>
         </div>
       </div>
@@ -1030,7 +1060,7 @@ const ProjectsView = {
       </el-table>
       <el-empty v-else-if="!loading" :description="q ? t('noMatch') : t('noProjects')" />
     </div>
-    <p v-if="without" class="note mt-s"><a href="javascript:void 0" @click="go('list', null, { project: 'none' })">{{ t('withoutProject', { n: without }) }}</a></p>
+    <p v-if="without" class="note mt-s"><a href="#" @click.prevent="go('list', null, { project: 'none' })">{{ t('withoutProject', { n: without }) }}</a></p>
     <el-dialog v-model="dlg" :title="form.id ? t('editProject') : t('newProject')" width="460px">
       <el-form label-width="96px" label-position="left" @submit.prevent="save">
         <el-form-item :label="t('projectName')" required><el-input v-model="form.name" maxlength="100" /></el-form-item>
@@ -1044,7 +1074,7 @@ const ProjectsView = {
 
 // ---------- detail view ----------
 const DetailView = {
-  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput },
+  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput, HL },
   props: ['id'],
   setup(props) {
     const query = store.route.query || {};
@@ -1147,19 +1177,20 @@ const DetailView = {
       ['line_items', 'payment_terms', 'milestones', 'penalties', 'key_clauses', 'type_specific', 'attachments', 'risk_notes_zh'].forEach(k => { x[k] = x[k] || []; });
       return x;
     }
-    function startEdit() { draft.value = ensure(JSON.parse(JSON.stringify(c.value.data || {}))); editing.value = true; }
+    let editBase = null;   // modification time when editing started: the server refuses the save if someone saved in between
+    function startEdit() { draft.value = ensure(JSON.parse(JSON.stringify(c.value.data || {}))); editBase = c.value.updated_at; editing.value = true; }
     function cancelEdit() { editing.value = false; draft.value = null; }
     async function save() {
       saving.value = true;
       try {
-        c.value = await api('/api/contracts/' + props.id, { method: 'PUT', json: { data: draft.value } });
+        c.value = await api('/api/contracts/' + props.id, { method: 'PUT', json: { data: draft.value, base_updated_at: editBase } });
         editing.value = false; draft.value = null; ElMessage.success(t('saved'));
         if (tab.value === 'history') loadHistory();
       } catch (e) { ElMessage.error(e.message); }
       saving.value = false;
     }
     async function setMeta(k, v) {
-      try { c.value = await api('/api/contracts/' + props.id, { method: 'PUT', json: { [k]: v } }); ElMessage.success(t('saved')); }
+      try { c.value = await api('/api/contracts/' + props.id, { method: 'PUT', json: { [k]: v } }); if (editing.value) editBase = c.value.updated_at; ElMessage.success(t('saved')); }
       catch (e) { ElMessage.error(e.message); }
     }
     async function confirmReview() {
@@ -1241,16 +1272,7 @@ const DetailView = {
     const amountFields = [['currency', 'currency'], ['settlement_currency', 'settlement'], ['total_amount', 'totalAmount'],
       ['total_amount_text', 'totalText'], ['tax_note', 'taxNote'], ['exchange_rate_rule', 'fxRule']];
 
-    function hl(text) {
-      let s = esc(text);
-      s = s.replace(/\[REDACTED\]/g, '<span class="redacted">[REDACTED]</span>');
-      const q = find.value.trim();
-      if (q) {
-        const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-        s = s.replace(re, m => '<mark>' + m + '</mark>');
-      }
-      return s;
-    }
+    const findWords = computed(() => find.value.trim() ? [find.value.trim()] : []);
     const shownPages = computed(() => {
       const q = find.value.trim().toLowerCase();
       return pages.value.filter(p => !q || (srcMode.value === 'masked' ? p.redacted_text : p.text).toLowerCase().includes(q));
@@ -1258,7 +1280,7 @@ const DetailView = {
 
     return { c, d, draft, editing, tab, showPdf, pdfPage, pdfKey, pdfRef, pages, srcMode, find, saving, isPdf, cur, title, subTitle, recon,
       startEdit, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
-      hl, shownPages, openPage, go, FIELD_KIND, TYPES, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
+      findWords, shownPages, openPage, go, FIELD_KIND, TYPES, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
       projDlg, projSel, allProjects, projSaving, openProject, saveProject };
   },
   template: `
@@ -1276,7 +1298,7 @@ const DetailView = {
         </div>
         <div class="meta-row people">
           <span v-if="can('module.projects')" class="dept-line"><el-icon><FolderOpened /></el-icon>
-            <a v-if="c.project" href="javascript:void 0" @click="go('list', null, { project: c.project.id })">{{ c.project.name }}</a>
+            <a v-if="c.project" href="#" @click.prevent="go('list', null, { project: c.project.id })">{{ c.project.name }}</a>
             <span v-else class="muted">{{ t('noProject') }}</span>
             <el-button v-if="can('contract.edit')" link type="primary" size="small" @click="openProject">{{ t('changeProject') }}</el-button>
           </span>
@@ -1446,11 +1468,11 @@ const DetailView = {
             </div>
             <div v-for="p in shownPages" :key="p.page_no">
               <div class="page-head"><PageRef :p="p.page_no" /><el-tag v-if="p.is_ocr" size="small" type="info">{{ t('ocr') }}</el-tag></div>
-              <div class="page-text" v-html="hl(srcMode === 'masked' ? p.redacted_text : p.text)"></div>
+              <div class="page-text"><HL :text="srcMode === 'masked' ? p.redacted_text : p.text" :words="findWords" redact /></div>
             </div>
           </el-tab-pane>
 
-          <el-tab-pane :label="t('tabHistory')" name="history">
+          <el-tab-pane v-if="can('admin')" :label="t('tabHistory')" name="history">
             <el-empty v-if="!historyRows.length" :description="t('noHistory')" />
             <el-timeline v-else class="history">
               <el-timeline-item v-for="h in historyRows" :key="h.id" :timestamp="h.ts" placement="top"
@@ -1472,7 +1494,7 @@ const DetailView = {
             <a v-if="can('contract.download')" :href="'/api/contracts/' + c.id + '/file?download=1'">{{ t('downloadOriginal') }}</a></div>
           <div v-for="p in pages" :key="p.page_no" :id="'tp-' + p.page_no" class="tp-page" :class="{ 'tp-hit': p.page_no === pdfPage }">
             <div v-if="pages.length > 1" class="page-head"><span class="pg">p.{{ p.page_no }}</span></div>
-            <div class="page-text" v-html="hl(p.redacted_text)"></div>
+            <div class="page-text"><HL :text="p.redacted_text" :words="findWords" redact /></div>
           </div>
           <el-empty v-if="!pages.length" :description="WORKING.includes(c.status) ? t('processingNow') : t('noText')" />
         </div>
@@ -1542,7 +1564,7 @@ const AuditView = {
         <el-table-column :label="t('action')" width="150"><template #default="{ row }">
           <el-tag size="small" :type="row.action === 'confirm' ? 'success' : row.action === 'edit' ? 'warning' : ['delete','extract_failed','login_failed'].includes(row.action) ? 'danger' : 'info'" effect="plain">{{ t('a_' + row.action) }}</el-tag></template></el-table-column>
         <el-table-column :label="t('target')" min-width="200"><template #default="{ row }">
-          <a v-if="row.contract_id && row.action !== 'delete'" href="javascript:void 0" @click="go('detail', row.contract_id, { tab: 'history' })">{{ row.contract_label || ('#' + row.contract_id) }}</a>
+          <a v-if="row.contract_id && row.action !== 'delete'" href="#" @click.prevent="go('detail', row.contract_id, { tab: 'history' })">{{ row.contract_label || ('#' + row.contract_id) }}</a>
           <span v-else class="muted">{{ row.contract_label }}</span></template></el-table-column>
         <el-table-column :label="t('details')" min-width="320"><template #default="{ row }"><AuditDetail :row="row" /></template></el-table-column>
       </el-table>
@@ -1553,7 +1575,7 @@ const AuditView = {
 
 // ---------- users / roles / departments (admin) ----------
 const UsersView = {
-  mixins: [mixin],
+  mixins: [mixin], components: { PwRules },
   setup() {
     const tab = ref(['users', 'pending', 'roles', 'modules', 'depts'].includes(store.route.query.tab) ? store.route.query.tab : 'users');
     watch(() => store.route.query.tab, v => { if (['users', 'pending', 'roles', 'modules', 'depts'].includes(v)) tab.value = v; });
@@ -1810,7 +1832,9 @@ const UsersView = {
             <el-option v-for="r in roles" :key="r.key" :value="r.key" :label="roleName(r.key)" /></el-select></el-form-item>
         <el-form-item v-if="form.id" :label="t('active')"><el-switch v-model="form.active" :disabled="form.id === store.user.id" /></el-form-item>
         <el-form-item :label="form.id ? t('resetPw') : t('password')">
-          <el-input v-model="form.password" type="password" show-password :placeholder="form.id ? t('resetPwPh') : t('pwRule')" /></el-form-item>
+          <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="form.id ? t('resetPwPh') : t('pwRule')" />
+          <PwRules v-if="form.password || !form.id" :pw="form.password" />
+          <div class="rule">• {{ t('pwMustChangeNote') }}</div></el-form-item>
         <el-form-item :label="t('aiQuota')">
           <div class="quota-row">
             <el-input-number v-model="form.ai_daily_questions" :min="0" :max="10000" :controls="false" :placeholder="t('useDefault')" />
@@ -1862,16 +1886,82 @@ const UsersView = {
 };
 
 // ---------- AI assistant ----------
-function renderAnswer(text, cites) {
-  const labels = {};
-  (cites || []).forEach(c => { labels[c.id] = c.label; });
-  let html = window.DOMPurify.sanitize(window.marked.parse(text || '', { breaks: true, gfm: true }),
-    { FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'input'], FORBID_ATTR: ['style', 'onerror', 'onclick'] });
-  html = html.replace(/\[#(\d+)(?:\s*p\.?\s*(\d+))?\]/g, (m, id, p) =>
-    '<a class="cite" href="javascript:void 0" data-cid="' + id + '" data-page="' + (p || '') + '">' +
-    esc(labels[id] || ('#' + id)) + (p ? ' p.' + p : '') + '</a>');
-  return html;
+// AI answers: Markdown turned into Vue nodes (text is never inserted as HTML; raw HTML in an answer is dropped).
+// Citations like [#12 p.3] become links to the contract page.
+function unent(s) {
+  return String(s || '').replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (m, e) =>
+    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", nbsp: ' ' }[e]));
 }
+const MdView = {
+  props: { text: String, cites: Array },
+  setup(props) {
+    const h = Vue.h;
+    function citeNodes(text) {
+      const labels = {};
+      (props.cites || []).forEach(c => { labels[c.id] = c.label; });
+      const out = []; const re = /\[#(\d+)(?:\s*p\.?\s*(\d+))?\]/g; let last = 0; let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > last) out.push(text.slice(last, m.index));
+        const id = m[1]; const pg = m[2];
+        out.push(h('a', { class: 'cite', href: '#/c/' + id + (pg ? '?p=' + pg : ''),
+          onClick: e => { e.preventDefault(); go('detail', id, pg ? { p: pg } : null); } },
+          (labels[id] || ('#' + id)) + (pg ? ' p.' + pg : '')));
+        last = m.index + m[0].length;
+      }
+      if (last < text.length) out.push(text.slice(last));
+      return out;
+    }
+    function inline(toks) {
+      const out = [];
+      (toks || []).forEach(tk => {
+        switch (tk.type) {
+          case 'text': case 'escape':
+            if (tk.tokens && tk.tokens.length) out.push(...inline(tk.tokens)); else out.push(...citeNodes(unent(tk.text))); break;
+          case 'strong': out.push(h('strong', inline(tk.tokens))); break;
+          case 'em': out.push(h('em', inline(tk.tokens))); break;
+          case 'del': out.push(h('del', inline(tk.tokens))); break;
+          case 'codespan': out.push(h('code', unent(tk.text))); break;
+          case 'br': out.push(h('br')); break;
+          case 'link':
+            if (/^https?:\/\//i.test(tk.href || '')) out.push(h('a', { href: tk.href, target: '_blank', rel: 'noopener noreferrer' }, inline(tk.tokens)));
+            else out.push(...inline(tk.tokens));
+            break;
+          case 'image': out.push(unent(tk.text || '')); break;
+          case 'html': break;   // raw HTML is not shown
+          default: if (tk.tokens) out.push(...inline(tk.tokens)); else if (tk.text) out.push(unent(tk.text));
+        }
+      });
+      return out;
+    }
+    function blocks(toks) {
+      const out = [];
+      (toks || []).forEach(tk => {
+        switch (tk.type) {
+          case 'space': case 'html': break;
+          case 'paragraph': out.push(h('p', inline(tk.tokens))); break;
+          case 'heading': out.push(h('h' + Math.min(6, Math.max(1, tk.depth)), inline(tk.tokens))); break;
+          case 'code': out.push(h('pre', h('code', tk.text))); break;
+          case 'blockquote': out.push(h('blockquote', blocks(tk.tokens))); break;
+          case 'hr': out.push(h('hr')); break;
+          case 'list':
+            out.push(h(tk.ordered ? 'ol' : 'ul', tk.ordered && tk.start > 1 ? { start: tk.start } : {},
+              tk.items.map(it => h('li', blocks(it.tokens)))));
+            break;
+          case 'table':
+            out.push(h('table', [
+              h('thead', h('tr', tk.header.map(c => h('th', inline(c.tokens))))),
+              h('tbody', tk.rows.map(r => h('tr', r.map(c => h('td', inline(c.tokens)))))),
+            ]));
+            break;
+          case 'text': out.push(h('p', tk.tokens ? inline(tk.tokens) : citeNodes(unent(tk.text)))); break;
+          default: if (tk.tokens) out.push(h('p', inline(tk.tokens)));
+        }
+      });
+      return out;
+    }
+    return () => h('div', { class: 'md' }, blocks(window.marked.lexer(props.text || '', { gfm: true, breaks: true })));
+  },
+};
 function stepText(s) {
   if (!s) return '';
   if (s.kind === 'search') return t('st_search', { q: s.text || t('all'), n: s.count == null ? '?' : s.count });
@@ -1889,7 +1979,7 @@ function dayGroup(ts) {
 }
 
 const AIView = {
-  mixins: [mixin],
+  mixins: [mixin], components: { MdView },
   props: ['id'],
   setup(props) {
     const convs = ref([]); const search = ref(''); const conv = ref(null); const messages = ref([]);
@@ -1993,7 +2083,7 @@ const AIView = {
     function onConvCmd(c, cmd) { if (cmd === 'rename') rename(c); if (cmd === 'delete') remove(c); }
     const examples = computed(() => [t('ex1'), t('ex2'), t('ex3'), t('ex4')]);
     return { sideOpen, convs, search, conv, messages, input, busy, usage, scopePick, scopeOptions, scroller, groups, newChat, send, stop,
-      onKey, onAnswerClick, copy, onConvCmd, searchContracts, examples, renderAnswer, stepText, go, store };
+      onKey, onAnswerClick, copy, onConvCmd, searchContracts, examples, stepText, go, store };
   },
   template: `
   <div class="ai">
@@ -2061,7 +2151,7 @@ const AIView = {
               </details>
             </div>
             <div v-else-if="m.status === 'streaming' && !m.content" class="muted small thinking">{{ t('thinking') }}</div>
-            <div class="md" v-html="renderAnswer(m.content, m.citations)"></div>
+            <MdView :text="m.content" :cites="m.citations" />
             <span v-if="m.status === 'streaming' && m.content" class="caret"></span>
             <div v-if="m.status === 'stopped'" class="muted small">— {{ t('stopped') }}</div>
             <div v-if="m.status === 'error' || m.error" class="err small">{{ m.error || m.content }}</div>
@@ -2171,7 +2261,7 @@ const SettingsView = {
 // ---------- root ----------
 const Root = {
   mixins: [mixin],
-  components: { AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView },
+  components: { AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, PwRules },
   setup() {
     const epLocale = computed(() => store.lang === 'zh' ? ElementPlusLocaleZhCn : ElementPlusLocaleEn);
     function sync() { store.route = parseHash(); window.scrollTo(0, 0); }
@@ -2211,11 +2301,14 @@ const Root = {
     }
     async function logout() { await api('/api/auth/logout', { method: 'POST' }); store.user = null; go('list'); }
     const pwDlg = ref(false); const pw = reactive({ old_password: '', new_password: '', again: '' });
+    const forced = computed(() => !!(store.user && store.user.must_change_password));
+    watch(forced, v => { if (v) pwDlg.value = true; }, { immediate: true });
     async function changePw() {
       if (pw.new_password !== pw.again) { ElMessage.error(t('pwMismatch')); return; }
+      if (!pwOk(pw.new_password)) { ElMessage.error(t('pwRuleFail')); return; }
       try {
         await api('/api/auth/password', { method: 'POST', json: pw });
-        pwDlg.value = false; Object.assign(pw, { old_password: '', new_password: '', again: '' });
+        pwDlg.value = false; Object.assign(pw, { old_password: '', new_password: '', again: '' });  // sign in again
         ElMessage.success(t('pwChangedRelogin')); store.user = null; go('list');
       }
       catch (e) { ElMessage.error(e.message); }
@@ -2225,13 +2318,13 @@ const Root = {
     const allowed = computed(() => {
       const n = store.route.name;
       if ((n === 'users' || n === 'settings') && !can('admin')) return false;
-      if (n === 'audit' && !can('audit.view')) return false;
+      if (n === 'audit' && !(can('admin') && can('audit.view'))) return false;
       if (n === 'ai' && !can('ai.use')) return false;
       if (n === 'projects' && !can('module.projects')) return false;
       if (n === 'payments' && !can('module.payments')) return false;
       return true;
     });
-    return { store, epLocale, toggleLang, active, go, onUserCmd, pwDlg, pw, changePw, allowed };
+    return { store, epLocale, toggleLang, active, go, onUserCmd, pwDlg, pw, changePw, allowed, forced };
   },
   template: `
   <el-config-provider :locale="epLocale">
@@ -2246,7 +2339,7 @@ const Root = {
             <el-menu-item v-if="can('module.projects')" index="projects"><el-icon><FolderOpened /></el-icon><span>{{ t('navProjects') }}</span></el-menu-item>
             <el-menu-item v-if="can('module.payments')" index="payments"><el-icon><Wallet /></el-icon><span>{{ t('navPayments') }}</span></el-menu-item>
             <el-menu-item v-if="can('ai.use')" index="ai"><el-icon><ChatDotRound /></el-icon><span>{{ t('navAI') }}</span></el-menu-item>
-            <el-menu-item v-if="can('audit.view')" index="audit"><el-icon><Notebook /></el-icon><span>{{ t('navAudit') }}</span></el-menu-item>
+            <el-menu-item v-if="can('admin') && can('audit.view')" index="audit"><el-icon><Notebook /></el-icon><span>{{ t('navAudit') }}</span></el-menu-item>
             <el-menu-item v-if="can('admin')" index="users"><el-icon><User /></el-icon><span>{{ t('navUsers') }}</span>
               <el-badge v-if="store.pendingCount" :value="store.pendingCount" class="nav-badge" /></el-menu-item>
             <el-menu-item v-if="can('admin')" index="settings"><el-icon><Setting /></el-icon><span>{{ t('navSettings') }}</span></el-menu-item>
@@ -2272,7 +2365,8 @@ const Root = {
           </div>
         </aside>
         <main class="main" :class="{ 'main-ai': store.route.name === 'ai' }">
-          <template v-if="allowed">
+          <template v-if="forced"></template>
+          <template v-else-if="allowed">
             <ListView v-if="store.route.name === 'list'" :key="'l' + (store.route.query.q || '') + '|' + (store.route.query.project || '')" />
             <DetailView v-else-if="store.route.name === 'detail'" :id="store.route.id" :key="'d' + store.route.id + JSON.stringify(store.route.query)" />
             <AuditView v-else-if="store.route.name === 'audit'" />
@@ -2284,13 +2378,16 @@ const Root = {
           </template>
           <el-result v-else icon="warning" :title="'403'" />
         </main>
-        <el-dialog v-model="pwDlg" :title="t('changePw')" width="420px">
+        <el-dialog v-model="pwDlg" :title="t('changePw')" width="440px" :show-close="!forced" :close-on-click-modal="!forced" :close-on-press-escape="!forced">
+          <el-alert v-if="forced" type="warning" :closable="false" show-icon :title="t('mustChangePw')" class="mb-s" />
           <el-form label-position="top">
             <el-form-item :label="t('oldPw')"><el-input v-model="pw.old_password" type="password" show-password /></el-form-item>
-            <el-form-item :label="t('newPw')"><el-input v-model="pw.new_password" type="password" show-password /></el-form-item>
+            <el-form-item :label="t('newPw')"><el-input v-model="pw.new_password" type="password" show-password /><PwRules :pw="pw.new_password" /></el-form-item>
             <el-form-item :label="t('passwordAgain')"><el-input v-model="pw.again" type="password" show-password @keyup.enter="changePw" /></el-form-item>
           </el-form>
-          <template #footer><el-button @click="pwDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" @click="changePw">{{ t('save') }}</el-button></template>
+          <template #footer><el-button v-if="!forced" @click="pwDlg = false">{{ t('cancel') }}</el-button>
+            <el-button v-else @click="onUserCmd('logout')">{{ t('logout') }}</el-button>
+            <el-button type="primary" @click="changePw">{{ t('save') }}</el-button></template>
         </el-dialog>
       </div>
     </template>

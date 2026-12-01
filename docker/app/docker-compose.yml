@@ -1,0 +1,27 @@
+# Contract Register (~/apps/contract-register). Started and updated by deploy.sh; see README-docker.md.
+#   docker compose ps                 state and health
+#   docker compose logs -f --tail 100 logs
+name: contract-register
+
+services:
+  app:
+    image: contract-register:${APP_VERSION:?set APP_VERSION in .env}
+    pull_policy: never             # built on the administrator's PC, loaded with docker load
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Jerusalem
+      CMS_TRUST_PROXY: "1"       # nginx in front writes X-Real-IP
+      HOME: /tmp
+    ports:
+      # only this server can reach the program; colleagues come in through nginx (HTTPS)
+      - "127.0.0.1:${APP_PORT:-8100}:8000"
+    volumes:
+      - ./data:/app/data           # database, original contracts, payment proofs, settings, secret key
+    read_only: true                # the program can only write to its data folder and /tmp
+    tmpfs:
+      - /tmp:size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 4g                  # OCR of large scanned contracts
+    pids_limit: 512
