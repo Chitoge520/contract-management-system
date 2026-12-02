@@ -203,7 +203,7 @@ sed -e "s|__SERVER_NAME__|$names|g" "$REL/gateway/conf.d/portal.conf" > "$GW/con
 mkdir -p "$GW/portal"
 first="${names%% *}"
 sed -e "s|__HOST__|$first|g" "$REL/gateway/portal/index.html" > "$GW/portal/index.html"
-cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$GW/portal/"
+cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$REL/gateway/portal/portal.js" "$GW/portal/"
 chmod 755 "$GW/portal"; chmod 644 "$GW/portal/"*
 if [ "$CERT_NEW" = 1 ] || [ "$GW_RECREATE" = 1 ] || ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
   # (re)create the container so it sees the certificate folder as it is now
