@@ -49,9 +49,8 @@ app_health() {   # app_health PORT -> 0 when the home page and an API answer 200
 
 gw_test_reload() { (cd "$GW" && docker compose exec -T nginx nginx -t && docker compose exec -T nginx nginx -s reload); }
 
-https_health() {
-  local name="$1"
-  [ "$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$name:443:127.0.0.1" "https://$name/api/auth/state")" = 200 ]
+https_health() {   # https_health NAME PORT PATH
+  [ "$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$1:$2:127.0.0.1" "https://$1:$2$3")" = 200 ]
 }
 
 # ------------------------------------------------------------------ rollback
@@ -71,6 +70,7 @@ rollback() {
     (cd "$DIR" && docker compose up -d)
     app_health "$(env_get APP_PORT)" && echo "    已回到 $prev，运行正常" || echo "    [ERROR] 回退后仍无法启动，请查看 docker compose logs"
   fi
+  [ -f "$GW/conf.d/portal.conf.prev" ] && cp "$GW/conf.d/portal.conf.prev" "$GW/conf.d/portal.conf"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then
     cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"
     gw_test_reload >/dev/null 2>&1 || true
@@ -110,6 +110,12 @@ if [ ! -f "$GW/docker-compose.yml" ]; then
 elif ! cmp -s "$REL/gateway/nginx.conf" "$GW/nginx.conf"; then
   cp "$GW/nginx.conf" "$GW/nginx.conf.prev_$STAMP"   # checked with nginx -t in step 4, restored if it fails
   cp "$REL/gateway/nginx.conf" "$GW/nginx.conf"
+fi
+GW_RECREATE=0
+if ! cmp -s "$REL/gateway/docker-compose.yml" "$GW/docker-compose.yml"; then
+  cp "$GW/docker-compose.yml" "$GW/docker-compose.yml.prev_$STAMP"
+  cp "$REL/gateway/docker-compose.yml" "$GW/docker-compose.yml"
+  GW_RECREATE=1
 fi
 SERVER_NAME="${SERVER_NAME:-$(env_get SERVER_NAME)}"
 SERVER_NAME="${SERVER_NAME:-$(hostname -I | awk '{print $1}')}"
@@ -158,6 +164,9 @@ cp "$REL/docker-compose.yml" "$REL/backup.sh" "$REL/restore-check.sh" "$REL/depl
 env_set SERVER_NAME "$SERVER_NAME"
 [ -n "$(env_get APP_PORT)" ] || env_set APP_PORT 8100
 PORT="$(env_get APP_PORT)"
+# the office portal owns 443 on this server; the contract system has its own HTTPS port
+[ -n "$(env_get HTTPS_PORT)" ] || env_set HTTPS_PORT 8444
+HTTPS_PORT="$(env_get HTTPS_PORT)"
 PREV="$(env_get APP_VERSION)"
 
 # ------------------------------------------------------------------ 2. backup
@@ -185,9 +194,18 @@ echo "程序本机检查通过（http://127.0.0.1:$PORT）"
 say "4/6 nginx 配置"
 [ -f "$GW/conf.d/$APP.conf" ] && cp "$GW/conf.d/$APP.conf" "$GW/conf.d/$APP.conf.prev"
 names="$(echo "$SERVER_NAME" | tr ',' ' ')"
-sed -e "s|__SERVER_NAME__|$names|g" -e "s|__APP_PORT__|$PORT|g" "$DIR/nginx-site.conf" > "$GW/conf.d/$APP.conf"
+sed -e "s|__SERVER_NAME__|$names|g" -e "s|__APP_PORT__|$PORT|g" -e "s|__HTTPS_PORT__|$HTTPS_PORT|g" \
+  "$DIR/nginx-site.conf" > "$GW/conf.d/$APP.conf"
 cp "$DIR/nginx-proxy.conf" "$GW/conf.d/$APP.proxy"
-if [ "$CERT_NEW" = 1 ] || ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
+# office portal (front page on 80/443): the list of systems on this server
+[ -f "$GW/conf.d/portal.conf" ] && cp "$GW/conf.d/portal.conf" "$GW/conf.d/portal.conf.prev"
+sed -e "s|__SERVER_NAME__|$names|g" "$REL/gateway/conf.d/portal.conf" > "$GW/conf.d/portal.conf"
+mkdir -p "$GW/portal"
+first="${names%% *}"
+sed -e "s|__HOST__|$first|g" "$REL/gateway/portal/index.html" > "$GW/portal/index.html"
+cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$GW/portal/"
+chmod 755 "$GW/portal"; chmod 644 "$GW/portal/"*
+if [ "$CERT_NEW" = 1 ] || [ "$GW_RECREATE" = 1 ] || ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
   # (re)create the container so it sees the certificate folder as it is now
   (cd "$GW" && docker compose up -d --force-recreate)
   sleep 2
@@ -195,6 +213,8 @@ fi
 if ! gw_test_reload; then
   echo "[!] nginx -t 未通过，恢复原配置"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"; else rm -f "$GW/conf.d/$APP.conf"; fi
+  if [ -f "$GW/conf.d/portal.conf.prev" ]; then cp "$GW/conf.d/portal.conf.prev" "$GW/conf.d/portal.conf"; else rm -f "$GW/conf.d/portal.conf"; fi
+  [ -f "$GW/docker-compose.yml.prev_$STAMP" ] && cp "$GW/docker-compose.yml.prev_$STAMP" "$GW/docker-compose.yml"
   [ -f "$GW/nginx.conf.prev_$STAMP" ] && cp "$GW/nginx.conf.prev_$STAMP" "$GW/nginx.conf"
   (cd "$GW" && docker compose up -d) >/dev/null 2>&1 || true
   gw_test_reload || true
@@ -203,12 +223,11 @@ fi
 
 # ------------------------------------------------------------------ 5. through nginx
 say "5/6 HTTPS 检查"
-first="${names%% *}"
 sleep 1
-if ! https_health "$first"; then
+if ! https_health "$first" "$HTTPS_PORT" /api/auth/state || ! https_health "$first" 443 /; then
   rollback "$PREV" "$BACKUP"; die "通过 nginx 访问失败，已回退"
 fi
-echo "https://$first 正常"
+echo "门户 https://$first 正常；合同系统 https://$first:$HTTPS_PORT 正常"
 env_set APP_VERSION_PREV "$PREV"
 
 # ------------------------------------------------------------------ 6. daily backup
@@ -223,7 +242,6 @@ for img in $(docker image ls "$APP" --format '{{.Tag}}' | { grep -vxF -e "$VERSI
 done
 
 echo
-echo "完成：$APP $VERSION 已上线 → https://$first"
-echo "  员工电脑先打开 http://$first/ca.crt 下载内网 CA 证书，安装到“受信任的根证书颁发机构”，"
-echo "  之后浏览器访问 https://$first 不再提示（证书 825 天后需要用 deploy.sh 重新签发）。"
+echo "完成：$APP $VERSION 已上线 → https://$first:$HTTPS_PORT（门户 https://$first）"
+echo "  同事只需记住门户 https://$first ；第一次使用按门户页上的说明安装内网证书。"
 echo "  回退到上一版本：bash $DIR/deploy.sh --rollback"

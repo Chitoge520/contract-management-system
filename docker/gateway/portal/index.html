@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIPG Bayport 办公系统</title>
+<link rel="icon" href="/portal.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/portal.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <p class="org">SIPG Bayport Terminal</p>
+    <h1>办公系统 <span lang="en">Office Systems</span></h1>
+    <p class="lead">点击要使用的系统进入。地址不用记，收藏这一页就行。<br><span lang="en">Choose a system below. Bookmark this page — it is the only address you need.</span></p>
+  </div>
+</header>
+
+<main class="wrap">
+  <ul class="systems">
+    <li>
+      <a class="system" href="https://__HOST__:8444/">
+        <span class="mark mark-contract" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="body">
+          <span class="name">合同管理系统</span>
+          <span class="name-en" lang="en">Contract Register</span>
+          <span class="desc">合同台账、明细与付款跟踪、AI 合同助手</span>
+        </span>
+        <span class="addr">https://__HOST__:8444</span>
+      </a>
+    </li>
+    <li>
+      <a class="system" href="https://__HOST__:8443/">
+        <span class="mark mark-weibao" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M7 25V9h18M11 9v4m4-4v4m4-4v4M7 25h10" stroke="#F0B323" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>
+        </span>
+        <span class="body">
+          <span class="name">工程维保</span>
+          <span class="name-en" lang="en">Maintenance</span>
+          <span class="desc">维保计划填报、今日计划、设备台账</span>
+        </span>
+        <span class="addr">https://__HOST__:8443</span>
+      </a>
+    </li>
+  </ul>
+
+  <details class="first-time">
+    <summary>第一次使用，浏览器提示"不安全"或"证书无效"？<span lang="en">Certificate warning on first use?</span></summary>
+    <p>这些系统使用公司内网证书。在每台电脑上安装一次，之后所有系统都不再提示：</p>
+    <ol>
+      <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网证书</a>，双击打开，点"安装证书"。</li>
+      <li>存储位置选"当前用户"，下一步。</li>
+      <li>选"将所有的证书都放入下列存储"，浏览选择"受信任的根证书颁发机构"，完成。</li>
+      <li>弹出安全警告时点"是"，然后关闭浏览器重新打开。</li>
+    </ol>
+  </details>
+</main>
+
+<footer class="wrap foot">
+  <p>账号问题请联系系统管理员。<span lang="en">For account help, contact your system administrator.</span></p>
+</footer>
+</body>
+</html>
