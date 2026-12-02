@@ -188,6 +188,7 @@ echo "程序本机检查通过（http://127.0.0.1:$PORT）"
 say "4/6 nginx 配置"
 [ -f "$GW/conf.d/$APP.conf" ] && cp "$GW/conf.d/$APP.conf" "$GW/conf.d/$APP.conf.prev"
 names="$(echo "$SERVER_NAME" | tr ',' ' ')"
+first="${names%% *}"                     # address used for links and the HTTPS checks
 sed -e "s|__SERVER_NAME__|$names|g" -e "s|__APP_PORT__|$PORT|g" -e "s|__HTTPS_PORT__|$HTTPS_PORT|g" \
   "$DIR/nginx-site.conf" > "$GW/conf.d/$APP.conf"
 cp "$DIR/nginx-proxy.conf" "$GW/conf.d/$APP.proxy"
@@ -201,7 +202,6 @@ if [ ! -f "$GW/conf.d/portal.conf" ]; then
 fi
 if [ ! -f "$GW/portal/index.html" ]; then
   mkdir -p "$GW/portal"
-  first="${names%% *}"
   for f in index.html install-ca.bat; do sed -e "s|__HOST__|$first|g" "$REL/gateway/portal/$f" > "$GW/portal/$f"; done
   cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$REL/gateway/portal/portal.js" "$GW/portal/"
   chmod 755 "$GW/portal"; chmod 644 "$GW/portal/"*
