@@ -52,7 +52,11 @@ async def _request_guard(request: Request, call_next):
                 return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
             if length > (MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
                 return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        if path.startswith("/static/") and "cache-control" not in response.headers:
+            # revalidate every time (ETag makes it a 304 when unchanged): a new release shows without Ctrl+F5
+            response.headers["Cache-Control"] = "no-cache"
+        return response
     finally:
         security.current_ip.reset(token)
 admin = require("admin")
