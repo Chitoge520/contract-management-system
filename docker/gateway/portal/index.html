@@ -51,11 +51,20 @@
     </li>
   </ul>
 
+  <section class="first-time" id="cert">
+    <h2>内网证书</h2>
+    <p>如浏览器提示连接不安全，请在本机安装内网根证书，每台电脑仅需安装一次。</p>
+    <ol>
+      <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网根证书</a>，打开后选择"安装证书"。</li>
+      <li>存储位置选择"当前用户"。</li>
+      <li>选择"将所有的证书都放入下列存储"，指定"受信任的根证书颁发机构"。</li>
+      <li>安装完成后重新启动浏览器。</li>
+    </ol>
+  </section>
 </main>
 
 <footer class="wrap foot">
   <span>SIPG Bayport</span>
-  <a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">证书提示不安全？安装内网证书</a>
 </footer>
 </body>
 </html>
