@@ -3,6 +3,7 @@ import hashlib
 import io
 import queue
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -161,13 +162,19 @@ def _record_fail(*keys):
             rec["times"] = []
 
 
+# Office portal listing all intranet systems; the sidebar and sign-in page link back to it (empty = no link).
+PORTAL_URL = os.environ.get("CMS_PORTAL_URL", "").strip()
+if not PORTAL_URL.startswith(("https://", "http://")):
+    PORTAL_URL = ""
+
+
 @app.get("/api/auth/state")
 def auth_state(request: Request):
     try:
         user = current_user(request)
     except HTTPException:
         user = None
-    return {"needs_setup": auth.user_count() == 0, "user": auth.public_user(user)}
+    return {"needs_setup": auth.user_count() == 0, "user": auth.public_user(user), "portal_url": PORTAL_URL}
 
 
 @app.get("/api/auth/captcha")

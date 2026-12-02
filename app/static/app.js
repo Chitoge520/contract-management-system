@@ -4,6 +4,7 @@ const { ElMessage, ElMessageBox } = ElementPlus;
 
 // ---------- shared state ----------
 const store = reactive({
+  portalUrl: '',
   lang: (() => { try { return localStorage.getItem('cms_lang') || 'zh'; } catch (e) { return 'zh'; } })(),
   route: { name: 'list', id: null, query: {} },
   user: null, needsSetup: false, authChecked: false, pendingCount: 0,
@@ -377,6 +378,7 @@ const AuthView = {
   },
   template: `
   <div class="auth-page">
+    <a v-if="store.portalUrl" class="portal-link portal-link-auth" :href="store.portalUrl" :title="t('portalTitle')"><el-icon><ArrowLeft /></el-icon><span>{{ t('portalBack') }}</span></a>
     <div class="auth-card">
       <div class="brand auth-brand"><div class="brand-mark" aria-hidden="true"></div>
         <div><div class="brand-name dark">{{ t('appName') }}</div><div class="brand-sub">SIPG Bayport</div></div></div>
@@ -2294,7 +2296,7 @@ const Root = {
           await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
           s.user = null;
         }
-        store.user = s.user; store.needsSetup = s.needs_setup;
+        store.user = s.user; store.needsSetup = s.needs_setup; store.portalUrl = s.portal_url || '';
       }
       catch (e) { store.user = null; }
       store.authChecked = true;
@@ -2353,6 +2355,7 @@ const Root = {
       <AuthView v-if="!store.user" />
       <div v-else class="shell" :class="{ 'shell-ai': store.route.name === 'ai' }">
         <aside class="nav">
+          <a v-if="store.portalUrl" class="portal-link" :href="store.portalUrl" :title="t('portalTitle')"><el-icon><ArrowLeft /></el-icon><span>{{ t('portalBack') }}</span></a>
           <div class="brand"><div class="brand-mark" aria-hidden="true"></div>
             <div><div class="brand-name">{{ t('appName') }}</div><div class="brand-sub">SIPG Bayport</div></div></div>
           <el-menu :default-active="active" @select="k => go(k)" background-color="transparent" text-color="#C9D3DD" active-text-color="#ffffff" class="nav-menu">

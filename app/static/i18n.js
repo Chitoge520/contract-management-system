@@ -1,6 +1,6 @@
 window.I18N = {
   zh: {
-    appName: '合同管理系统', navContracts: '合同台账', navItems: '明细查询', navSettings: '设置',
+    appName: '合同管理系统', portalBack: '办公系统', portalTitle: '返回 SIPG Bayport 办公系统首页', navContracts: '合同台账', navItems: '明细查询', navSettings: '设置',
     contracts: '合同台账', contractsSub: '上传英文合同，AI 自动整理服务范围、金额明细与期限',
     upload: '上传合同', export: '导出 Excel', search: '搜索合同号、名称、乙方、服务内容或原文关键词',
     type: '合同类型', party: '乙方', year: '年份', status: '处理状态', lifecycle: '合同状态', all: '全部',
@@ -129,7 +129,7 @@ window.I18N = {
     lang: 'English', yes: '确定', no: '取消',
   },
   en: {
-    appName: 'Contract Register', navContracts: 'Contracts', navItems: 'Line items', navSettings: 'Settings',
+    appName: 'Contract Register', portalBack: 'Office systems', portalTitle: 'Back to the SIPG Bayport office portal', navContracts: 'Contracts', navItems: 'Line items', navSettings: 'Settings',
     contracts: 'Contracts', contractsSub: 'Upload contracts and let AI organise scope, priced items and dates',
     upload: 'Upload contracts', export: 'Export Excel', search: 'Search contract no., title, supplier, scope or text in the document',
     type: 'Type', party: 'Party B', year: 'Year', status: 'Processing', lifecycle: 'Contract status', all: 'All',

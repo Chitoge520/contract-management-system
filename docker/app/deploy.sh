@@ -158,6 +158,8 @@ env_set SERVER_NAME "$SERVER_NAME"
 PORT="$(env_get APP_PORT)"
 # the office portal owns 443 on this server; the contract system has its own HTTPS port
 [ -n "$(env_get HTTPS_PORT)" ] || env_set HTTPS_PORT 8444
+# office portal on 443 of the same server: "← 办公系统" link in the sidebar and on the sign-in page
+[ -n "$(env_get PORTAL_URL)" ] || env_set PORTAL_URL "https://${SERVER_NAME%%,*}/"
 HTTPS_PORT="$(env_get HTTPS_PORT)"
 PREV="$(env_get APP_VERSION)"
 

@@ -11,6 +11,7 @@ services:
     environment:
       TZ: Asia/Jerusalem
       CMS_TRUST_PROXY: "1"       # nginx in front writes X-Real-IP
+      CMS_PORTAL_URL: ${PORTAL_URL:-}   # office portal; the sidebar and sign-in page link back to it
       HOME: /tmp
     ports:
       # only this server can reach the program; colleagues come in through nginx (HTTPS)
