@@ -20,15 +20,12 @@
 <header class="nav">
   <div class="wrap nav-row">
     <span class="brand"><img src="/portal.svg" alt="" width="20" height="20">SIPG Bayport</span>
-    <a class="nav-link" href="#first-time">证书安装 <span lang="en">Certificate</span></a>
   </div>
 </header>
 
 <main class="wrap">
   <section class="hero">
-    <p class="pill"><span class="dot" aria-hidden="true"></span>内网 · Intranet</p>
-    <h1>办公系统<br><span lang="en">Office Systems</span></h1>
-    <p class="lead">点击要使用的系统进入。地址不用记，收藏这一页就行。<span lang="en">Choose a system below. Bookmark this page — it is the only address you need.</span></p>
+    <h1>办公系统</h1>
   </section>
 
   <ul class="systems">
@@ -37,8 +34,8 @@
         <span class="mark mark-contract" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="name">合同管理系统</span>
         <span class="name-en" lang="en">Contract Register</span>
-        <span class="desc">合同台账、明细与付款跟踪、AI 合同助手</span>
-        <span class="go"><span class="addr">__HOST__:8444</span><span class="open">打开 <span lang="en">Open</span></span></span>
+        <span class="desc">合同台账 · 付款跟踪 · AI 助手</span>
+        <span class="go"><span class="addr">__HOST__:8444</span><span class="open" aria-hidden="true">→</span></span>
       </a>
     </li>
     <li>
@@ -48,27 +45,17 @@
         </span>
         <span class="name">工程维保</span>
         <span class="name-en" lang="en">Maintenance</span>
-        <span class="desc">维保计划填报、今日计划、设备台账</span>
-        <span class="go"><span class="addr">__HOST__:8443</span><span class="open">打开 <span lang="en">Open</span></span></span>
+        <span class="desc">维保计划 · 设备台账</span>
+        <span class="go"><span class="addr">__HOST__:8443</span><span class="open" aria-hidden="true">→</span></span>
       </a>
     </li>
   </ul>
 
-  <section class="first-time" id="first-time">
-    <h2>第一次使用 <span lang="en">First visit</span></h2>
-    <p>浏览器提示"不安全"或"证书无效"时，在这台电脑上安装一次公司内网证书，之后所有系统都不再提示。</p>
-    <ol>
-      <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网证书</a>，双击打开，点"安装证书"。</li>
-      <li>存储位置选"当前用户"，下一步。</li>
-      <li>选"将所有的证书都放入下列存储"，浏览选择"受信任的根证书颁发机构"，完成。</li>
-      <li>弹出安全警告时点"是"，然后关闭浏览器重新打开。</li>
-    </ol>
-  </section>
 </main>
 
 <footer class="wrap foot">
-  <span>SIPG Bayport Terminal</span>
-  <span>账号问题请联系系统管理员 <span lang="en">· Account help: your system administrator</span></span>
+  <span>SIPG Bayport</span>
+  <a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">证书提示不安全？安装内网证书</a>
 </footer>
 </body>
 </html>

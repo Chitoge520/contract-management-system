@@ -155,3 +155,6 @@ h1 [lang="en"] { color: transparent; font-weight: 500; }
   .aurora, .beam, .grid, .pill .dot, .hero > *, .systems > li { animation: none !important; }
   .system { transition: none; } .system:hover { transform: none; }
 }
+.foot a { color: var(--text-3); text-decoration: none; }
+.foot a:hover { color: var(--text); }
+.hero { padding-bottom: 48px; }
