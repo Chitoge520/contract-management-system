@@ -487,6 +487,8 @@ def list_departments(user=Depends(current_user)):
     rows = db.q("SELECT d.*, (SELECT count(*) FROM users u WHERE u.department_id=d.id) users, "
                 "(SELECT count(*) FROM contract_departments cd WHERE cd.department_id=d.id) contracts "
                 "FROM departments d ORDER BY d.name")
+    for r in rows:
+        r["modules_off"] = auth.modules_list(r.get("modules_off"))
     return rows
 
 
@@ -517,6 +519,20 @@ def update_department(did: int, body: dict = Body(...), user=Depends(admin)):
     db.ex("UPDATE departments SET name=?, see_all=? WHERE id=?", (name, see_all, did))
     auth.log(user, "dept_update", detail={"name": [d["name"], name], "see_all": [bool(d["see_all"]), bool(see_all)]})
     return access.department(did)
+
+
+@app.put("/api/departments/{did}/modules")
+def set_department_modules(did: int, body: dict = Body(...), user=Depends(admin)):
+    """Modules switched off for everyone in the department: {"modules_off": ["payments", ...]}"""
+    d = access.department(did)
+    if not d:
+        raise HTTPException(404, "Department not found")
+    before = auth.modules_list(d.get("modules_off"))
+    off = sorted({m for m in (body.get("modules_off") or []) if m in auth.MODULES})
+    if off != before:
+        db.ex("UPDATE departments SET modules_off=? WHERE id=?", (json.dumps(off) if off else None, did))
+        auth.log(user, "dept_modules", detail={"name": d["name"], "off": off, "was_off": before})
+    return {"id": did, "modules_off": off}
 
 
 @app.delete("/api/departments/{did}")
