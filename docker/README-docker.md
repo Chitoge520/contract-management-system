@@ -63,6 +63,15 @@ docker compose up -d
 
 第一次部署时自动生成一个内网 CA（`~/apps/gateway/ca/`，有效期 10 年）并用它签发服务器证书（服务器 IP，825 天）。员工电脑打开 `http://<服务器>/ca.crt` 下载 CA 证书，双击 → 安装证书 → 本地计算机 → 放到"受信任的根证书颁发机构"，浏览器就不再提示；以后这台服务器上的其他程序用同一个 CA 签发，不用再装。服务器证书到期前删除 `~/apps/gateway/certs/server.crt` 再运行一次 deploy.sh 即可重新签发。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/fullchain.crt`（服务器证书 + 中间证书）和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
 
+## 内网代码仓库
+
+服务器上保存一份代码副本：`~/git/contract-management-system.git`（纯 git 仓库，仅通过 SSH 访问，不开放端口）。每天 03:20 打包备份到 `~/backups/git/`，保留 14 天。
+
+- 访问密钥：管理员电脑上的 `~/.ssh/git_intranet`，服务器上限定为只能推送和拉取代码（git-shell），不能登录执行命令。`~/.ssh/config` 中配置主机别名 `intranet-git`。
+- 地址：`intranet-git:git/contract-management-system.git`
+- 同步：`build_release.ps1` 每次打包后，自动把 GitHub 上的全部分支同步到内网仓库（需连接 VPN）。
+- GitHub 无法访问时：`git clone intranet-git:git/contract-management-system.git`，在本地修改后推送到内网仓库并照常打包发布。
+
 ## 更新依赖版本
 
 `requirements.lock` 固定了每个 Python 包的版本和 SHA256。改 `requirements.txt` 后在管理员电脑上重新生成：
