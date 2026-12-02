@@ -48,6 +48,7 @@ Write-Lf "$out\gateway\conf.d\README.md" (Get-Content -Raw -Encoding UTF8 "docke
 Write-Lf "$out\gateway\conf.d\portal.conf" (Get-Content -Raw -Encoding UTF8 "docker\gateway\conf.d\portal.conf")
 New-Item -ItemType Directory -Force -Path "$out\gateway\portal" | Out-Null
 foreach ($f in 'index.html','portal.css','portal.svg','portal.js') { Write-Lf "$out\gateway\portal\$f" (Get-Content -Raw -Encoding UTF8 "docker\gateway\portal\$f") }
+Copy-Item "docker\gateway\portal\install-ca.bat" "$out\gateway\portal\"
 Write-Lf "$out\VERSION" "$version`n"
 
 Write-Host ""

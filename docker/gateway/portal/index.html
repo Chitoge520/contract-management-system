@@ -52,14 +52,22 @@
   </ul>
 
   <section class="first-time" id="cert">
-    <h2>内网证书</h2>
-    <p>如浏览器提示连接不安全，请在本机安装内网根证书，每台电脑仅需安装一次。</p>
-    <ol>
-      <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网根证书</a>，打开后选择"安装证书"。</li>
-      <li>存储位置选择"当前用户"。</li>
-      <li>选择"将所有的证书都放入下列存储"，指定"受信任的根证书颁发机构"。</li>
-      <li>安装完成后重新启动浏览器。</li>
-    </ol>
+    <h2>第一次使用：安装内网证书</h2>
+    <p>浏览器提示"不安全"或"你的连接不是专用连接"时，需要在本机装一次内网根证书。装好后不再出现警告，浏览器也能记住密码。每台电脑只需装一次。</p>
+    <p class="cert-actions">
+      <a class="cert-btn" href="http://__HOST__/install-ca.bat" download="SIPG-install-cert.bat">下载一键安装程序</a>
+      <span class="cert-hint">下载后双击运行，Windows 弹出"安全警告"时点"是"，然后重启浏览器。</span>
+    </p>
+    <details class="cert-manual">
+      <summary>不能运行安装程序？手动安装</summary>
+      <ol>
+        <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网根证书</a>，双击打开，在"详细信息"页确认指纹以 <code>cf23494a</code> 开头。</li>
+        <li>点"安装证书"，存储位置选择"当前用户"。</li>
+        <li>选择"将所有的证书都放入下列存储"，指定"受信任的根证书颁发机构"，在安全警告中点"是"。</li>
+        <li>完全关闭浏览器后重新打开。</li>
+      </ol>
+      <p>12 月 2 日之前装过证书的电脑，请先在 <code>certmgr.msc</code> 的"受信任的根证书颁发机构"中删除旧的 SIPG Bayport Intranet CA，再装新证书；一键安装程序会自动处理。</p>
+    </details>
   </section>
 </main>
 
