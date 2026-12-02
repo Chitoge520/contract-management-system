@@ -116,9 +116,13 @@ CERT_NEW=0
 if [ ! -f "$GW/certs/server.crt" ]; then
   CERT_NEW=1
   # A small intranet CA (until the company has its own): employees install ca.crt once as a trusted root,
-  # and every HTTPS site on this server signed by it is then trusted. The CA key stays on this server (700/600).
+  # and every HTTPS site on this server signed by it is then trusted. After the first install the CA key is kept
+  # offline on the administrator's PC; it is copied back only to sign a new server certificate.
   say "生成内网 CA 和 HTTPS 证书（$SERVER_NAME）"
   mkdir -p "$GW/ca"; chmod 700 "$GW/ca"
+  if [ -f "$GW/ca/ca.crt" ] && [ ! -f "$GW/ca/ca.key" ]; then
+    die "需要签发服务器证书，但内网 CA 私钥已离线保存。请把管理员电脑上的 ca.key 临时拷到 $GW/ca/（权限 600），重新运行，完成后再删除。不要生成新的 CA，否则所有电脑都要重装证书。"
+  fi
   if [ ! -f "$GW/ca/ca.key" ]; then
     openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -sha256 \
       -keyout "$GW/ca/ca.key" -out "$GW/ca/ca.crt" -subj "/CN=SIPG Bayport Intranet CA ($(hostname))/O=SIPG Bayport" \
