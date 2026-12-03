@@ -22,6 +22,10 @@ function Sha($file) {
   return $h
 }
 
+$Base = 'sipg/python-base:3.12.16-bookworm'   # shared intranet base image (repository sipg-intranet, python-base\build.ps1)
+docker image inspect $Base *> $null
+if ($LASTEXITCODE) { throw "base image $Base not found: build it first with sipg-intranet\python-base\build.ps1" }
+
 Write-Host "==> build contract-register:$version"
 docker build -t "contract-register:$version" .
 if ($LASTEXITCODE) { throw 'docker build failed' }

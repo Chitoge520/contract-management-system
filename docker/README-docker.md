@@ -27,6 +27,7 @@
 
 1. **在管理员电脑上**（Docker Desktop，能上外网）：本地测试通过后运行
    `powershell -ExecutionPolicy Bypass -File docker\build_release.ps1`。
+   程序镜像基于内网统一基础镜像 `sipg/python-base:3.12.16-bookworm`（仓库 sipg-intranet 的 `python-base/`），本机没有时先运行该目录的 `build.ps1`。
    生成 `docker\dist\contract-register-<版本>\`，里面有程序镜像、nginx 镜像（按官方 digest 拉取）、各自的 `.sha256`，以及部署脚本。
 2. 用该程序的部署密钥上传到服务器 `/tmp`：
    `scp -i ~/.ssh/contract_register_intranet -r docker\dist\contract-register-<版本> develop@<服务器>:/tmp/`
@@ -80,4 +81,4 @@ docker compose up -d
 docker run -i --rm python:3.12-slim-bookworm sh -c "pip install -q pip-tools && cat > /tmp/r.in && cd /tmp && pip-compile -q --generate-hashes --strip-extras -o - r.in" < requirements.txt
 ```
 
-Dockerfile 里的基础镜像和 `build_release.ps1` 里的 nginx 都按 digest 固定，升级时换成新版本的官方 digest。
+Python 基础镜像统一在 sipg-intranet 的 `python-base/Dockerfile` 里按 digest 固定，升级时改那里并重建所有程序；`build_release.ps1` 里的 nginx 同样按 digest 固定，升级时换成新版本的官方 digest。
