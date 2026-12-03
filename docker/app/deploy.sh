@@ -70,7 +70,6 @@ rollback() {
     (cd "$DIR" && docker compose up -d)
     app_health "$(env_get APP_PORT)" && echo "    已回到 $prev，运行正常" || echo "    [ERROR] 回退后仍无法启动，请查看 docker compose logs"
   fi
-  [ -f "$GW/conf.d/portal.conf.prev" ] && cp "$GW/conf.d/portal.conf.prev" "$GW/conf.d/portal.conf"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then
     cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"
     gw_test_reload >/dev/null 2>&1 || true
@@ -107,16 +106,9 @@ if [ ! -f "$GW/docker-compose.yml" ]; then
   mkdir -p "$GW/conf.d" "$GW/certs"
   cp "$REL/gateway/docker-compose.yml" "$REL/gateway/nginx.conf" "$GW/"
   cp "$REL/gateway/conf.d/README.md" "$GW/conf.d/"
-elif ! cmp -s "$REL/gateway/nginx.conf" "$GW/nginx.conf"; then
-  cp "$GW/nginx.conf" "$GW/nginx.conf.prev_$STAMP"   # checked with nginx -t in step 4, restored if it fails
-  cp "$REL/gateway/nginx.conf" "$GW/nginx.conf"
 fi
+# after the first install, nginx.conf and the gateway's docker-compose.yml are maintained in sipg-intranet
 GW_RECREATE=0
-if ! cmp -s "$REL/gateway/docker-compose.yml" "$GW/docker-compose.yml"; then
-  cp "$GW/docker-compose.yml" "$GW/docker-compose.yml.prev_$STAMP"
-  cp "$REL/gateway/docker-compose.yml" "$GW/docker-compose.yml"
-  GW_RECREATE=1
-fi
 SERVER_NAME="${SERVER_NAME:-$(env_get SERVER_NAME)}"
 SERVER_NAME="${SERVER_NAME:-$(hostname -I | awk '{print $1}')}"
 SERVER_NAME="$(echo "$SERVER_NAME" | tr ' ' ',' | tr -s ',')"     # stored comma-separated: 10.1.2.3,app.local
@@ -124,9 +116,13 @@ CERT_NEW=0
 if [ ! -f "$GW/certs/server.crt" ]; then
   CERT_NEW=1
   # A small intranet CA (until the company has its own): employees install ca.crt once as a trusted root,
-  # and every HTTPS site on this server signed by it is then trusted. The CA key stays on this server (700/600).
+  # and every HTTPS site on this server signed by it is then trusted. After the first install the CA key is kept
+  # offline on the administrator's PC; it is copied back only to sign a new server certificate.
   say "生成内网 CA 和 HTTPS 证书（$SERVER_NAME）"
   mkdir -p "$GW/ca"; chmod 700 "$GW/ca"
+  if [ -f "$GW/ca/ca.crt" ] && [ ! -f "$GW/ca/ca.key" ]; then
+    die "需要签发服务器证书，但内网 CA 私钥已离线保存。请把管理员电脑上的 ca.key 临时拷到 $GW/ca/（权限 600），重新运行，完成后再删除。不要生成新的 CA，否则所有电脑都要重装证书。"
+  fi
   if [ ! -f "$GW/ca/ca.key" ]; then
     openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -sha256 \
       -keyout "$GW/ca/ca.key" -out "$GW/ca/ca.crt" -subj "/CN=SIPG Bayport Intranet CA ($(hostname))/O=SIPG Bayport" \
@@ -166,6 +162,8 @@ env_set SERVER_NAME "$SERVER_NAME"
 PORT="$(env_get APP_PORT)"
 # the office portal owns 443 on this server; the contract system has its own HTTPS port
 [ -n "$(env_get HTTPS_PORT)" ] || env_set HTTPS_PORT 8444
+# office portal on 443 of the same server: "← 办公系统" link in the sidebar and on the sign-in page
+[ -n "$(env_get PORTAL_URL)" ] || env_set PORTAL_URL "https://${SERVER_NAME%%,*}/"
 HTTPS_PORT="$(env_get HTTPS_PORT)"
 PREV="$(env_get APP_VERSION)"
 
@@ -194,17 +192,24 @@ echo "程序本机检查通过（http://127.0.0.1:$PORT）"
 say "4/6 nginx 配置"
 [ -f "$GW/conf.d/$APP.conf" ] && cp "$GW/conf.d/$APP.conf" "$GW/conf.d/$APP.conf.prev"
 names="$(echo "$SERVER_NAME" | tr ',' ' ')"
+first="${names%% *}"                     # address used for links and the HTTPS checks
 sed -e "s|__SERVER_NAME__|$names|g" -e "s|__APP_PORT__|$PORT|g" -e "s|__HTTPS_PORT__|$HTTPS_PORT|g" \
   "$DIR/nginx-site.conf" > "$GW/conf.d/$APP.conf"
 cp "$DIR/nginx-proxy.conf" "$GW/conf.d/$APP.proxy"
-# office portal (front page on 80/443): the list of systems on this server
-[ -f "$GW/conf.d/portal.conf" ] && cp "$GW/conf.d/portal.conf" "$GW/conf.d/portal.conf.prev"
-sed -e "s|__SERVER_NAME__|$names|g" "$REL/gateway/conf.d/portal.conf" > "$GW/conf.d/portal.conf"
-mkdir -p "$GW/portal"
-first="${names%% *}"
-sed -e "s|__HOST__|$first|g" "$REL/gateway/portal/index.html" > "$GW/portal/index.html"
-cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$REL/gateway/portal/portal.js" "$GW/portal/"
-chmod 755 "$GW/portal"; chmod 644 "$GW/portal/"*
+# office portal (front page on 80/443): installed only on a server that has none yet. After that the portal and
+# portal.conf are maintained in the sipg-intranet repository and a contract-system release never overwrites them.
+rm -f "$GW/conf.d/portal.conf.prev"
+PORTAL_NEW=0
+if [ ! -f "$GW/conf.d/portal.conf" ]; then
+  PORTAL_NEW=1
+  sed -e "s|__SERVER_NAME__|$names|g" "$REL/gateway/conf.d/portal.conf" > "$GW/conf.d/portal.conf"
+fi
+if [ ! -f "$GW/portal/index.html" ]; then
+  mkdir -p "$GW/portal"
+  for f in index.html install-ca.bat; do sed -e "s|__HOST__|$first|g" "$REL/gateway/portal/$f" > "$GW/portal/$f"; done
+  cp "$REL/gateway/portal/portal.css" "$REL/gateway/portal/portal.svg" "$REL/gateway/portal/portal.js" "$GW/portal/"
+  chmod 755 "$GW/portal"; chmod 644 "$GW/portal/"*
+fi
 if [ "$CERT_NEW" = 1 ] || [ "$GW_RECREATE" = 1 ] || ! (cd "$GW" && docker compose ps --status running nginx 2>/dev/null | grep -q nginx); then
   # (re)create the container so it sees the certificate folder as it is now
   (cd "$GW" && docker compose up -d --force-recreate)
@@ -213,7 +218,7 @@ fi
 if ! gw_test_reload; then
   echo "[!] nginx -t 未通过，恢复原配置"
   if [ -f "$GW/conf.d/$APP.conf.prev" ]; then cp "$GW/conf.d/$APP.conf.prev" "$GW/conf.d/$APP.conf"; else rm -f "$GW/conf.d/$APP.conf"; fi
-  if [ -f "$GW/conf.d/portal.conf.prev" ]; then cp "$GW/conf.d/portal.conf.prev" "$GW/conf.d/portal.conf"; else rm -f "$GW/conf.d/portal.conf"; fi
+  [ "$PORTAL_NEW" = 1 ] && rm -f "$GW/conf.d/portal.conf"
   [ -f "$GW/docker-compose.yml.prev_$STAMP" ] && cp "$GW/docker-compose.yml.prev_$STAMP" "$GW/docker-compose.yml"
   [ -f "$GW/nginx.conf.prev_$STAMP" ] && cp "$GW/nginx.conf.prev_$STAMP" "$GW/nginx.conf"
   (cd "$GW" && docker compose up -d) >/dev/null 2>&1 || true

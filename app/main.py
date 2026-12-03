@@ -3,6 +3,7 @@ import hashlib
 import io
 import queue
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -52,7 +53,11 @@ async def _request_guard(request: Request, call_next):
                 return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
             if length > (MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
                 return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        if path.startswith("/static/") and "cache-control" not in response.headers:
+            # revalidate every time (ETag makes it a 304 when unchanged): a new release shows without Ctrl+F5
+            response.headers["Cache-Control"] = "no-cache"
+        return response
     finally:
         security.current_ip.reset(token)
 admin = require("admin")
@@ -157,13 +162,19 @@ def _record_fail(*keys):
             rec["times"] = []
 
 
+# Office portal listing all intranet systems; the sidebar and sign-in page link back to it (empty = no link).
+PORTAL_URL = os.environ.get("CMS_PORTAL_URL", "").strip()
+if not PORTAL_URL.startswith(("https://", "http://")):
+    PORTAL_URL = ""
+
+
 @app.get("/api/auth/state")
 def auth_state(request: Request):
     try:
         user = current_user(request)
     except HTTPException:
         user = None
-    return {"needs_setup": auth.user_count() == 0, "user": auth.public_user(user)}
+    return {"needs_setup": auth.user_count() == 0, "user": auth.public_user(user), "portal_url": PORTAL_URL}
 
 
 @app.get("/api/auth/captcha")
@@ -487,6 +498,8 @@ def list_departments(user=Depends(current_user)):
     rows = db.q("SELECT d.*, (SELECT count(*) FROM users u WHERE u.department_id=d.id) users, "
                 "(SELECT count(*) FROM contract_departments cd WHERE cd.department_id=d.id) contracts "
                 "FROM departments d ORDER BY d.name")
+    for r in rows:
+        r["modules_off"] = auth.modules_list(r.get("modules_off"))
     return rows
 
 
@@ -517,6 +530,20 @@ def update_department(did: int, body: dict = Body(...), user=Depends(admin)):
     db.ex("UPDATE departments SET name=?, see_all=? WHERE id=?", (name, see_all, did))
     auth.log(user, "dept_update", detail={"name": [d["name"], name], "see_all": [bool(d["see_all"]), bool(see_all)]})
     return access.department(did)
+
+
+@app.put("/api/departments/{did}/modules")
+def set_department_modules(did: int, body: dict = Body(...), user=Depends(admin)):
+    """Modules switched off for everyone in the department: {"modules_off": ["payments", ...]}"""
+    d = access.department(did)
+    if not d:
+        raise HTTPException(404, "Department not found")
+    before = auth.modules_list(d.get("modules_off"))
+    off = sorted({m for m in (body.get("modules_off") or []) if m in auth.MODULES})
+    if off != before:
+        db.ex("UPDATE departments SET modules_off=? WHERE id=?", (json.dumps(off) if off else None, did))
+        auth.log(user, "dept_modules", detail={"name": d["name"], "off": off, "was_off": before})
+    return {"id": did, "modules_off": off}
 
 
 @app.delete("/api/departments/{did}")

@@ -75,11 +75,23 @@ def disabled_modules():
     return [m for m in (llm.load_config().get("modules_disabled") or []) if m in MODULES]
 
 
-def user_modules_off(user):
+def modules_list(raw):
     try:
-        return [m for m in json.loads(user.get("modules_off") or "[]") if m in MODULES]
+        return [m for m in json.loads(raw or "[]") if m in MODULES]
     except (TypeError, ValueError):
         return []
+
+
+def user_modules_off(user):
+    return modules_list(user.get("modules_off"))
+
+
+def dept_modules_off(user):
+    """Modules switched off for the user's department (Module management → per department)."""
+    if not user.get("department_id"):
+        return []
+    d = db.q("SELECT modules_off FROM departments WHERE id=?", (user["department_id"],), one=True)
+    return modules_list(d["modules_off"]) if d else []
 
 
 def perms_of(user):
@@ -89,7 +101,7 @@ def perms_of(user):
     else:
         r = role(user.get("role"))
         perms = list(r["permissions"]) if r else []
-        off = set(disabled_modules()) | set(user_modules_off(user))
+        off = set(disabled_modules()) | set(dept_modules_off(user)) | set(user_modules_off(user))
     closed = {MODULES[m] for m in off}
     perms = [p for p in perms if p not in closed]
     return [p for p in perms if MODULE_ACTIONS.get(p) is None or MODULE_ACTIONS[p] in perms]

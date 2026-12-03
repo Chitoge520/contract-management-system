@@ -4,6 +4,7 @@ const { ElMessage, ElMessageBox } = ElementPlus;
 
 // ---------- shared state ----------
 const store = reactive({
+  portalUrl: '',
   lang: (() => { try { return localStorage.getItem('cms_lang') || 'zh'; } catch (e) { return 'zh'; } })(),
   route: { name: 'list', id: null, query: {} },
   user: null, needsSetup: false, authChecked: false, pendingCount: 0,
@@ -20,7 +21,7 @@ const STATUSES = ['queued', 'reading', 'extracting', 'review', 'confirmed', 'fai
 const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
-const ACTIONS = ['modules', 'project', 'project_create', 'project_update', 'project_delete', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
+const ACTIONS = ['modules', 'project', 'project_create', 'project_update', 'project_delete', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_modules', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
   'lifecycle_status', 'notes', 'login', 'logout', 'download', 'login_failed', 'setup', 'user_create', 'user_update', 'password_change', 'settings', 'export', 'backup'];
 // permission check: 'admin' = administrators; otherwise a permission key such as 'contract.upload'
 const can = p => !!store.user && (p === 'admin' ? store.user.role === 'admin' : (store.user.permissions || []).includes(p));
@@ -183,6 +184,7 @@ const AuditDetail = {
       if (r.action === 'payment_update') return d.payment + ': ' + Object.entries(d.changes || {}).map(([k, v]) =>
         k === 'status' ? t('ps_' + v[0]) + '→' + t('ps_' + v[1]) : t('pf_' + k) + ' ' + (v[0] ?? '—') + '→' + (v[1] ?? '—')).join(', ');
       if (r.action === 'payment_add' || r.action === 'payment_delete') return d.payment;
+      if (r.action === 'dept_modules') return d.name + ': ' + ((d.off || []).length ? t('modulesDeptOff', { m: d.off.map(k => t('mod_' + k)).join('、') }) : t('modulesAllOn'));
       if (r.action === 'modules') return (d.off || []).length ? t('modulesNowOff', { m: d.off.map(k => t('mod_' + k)).join('、') }) : t('modulesAllOn');
       if (r.action === 'project') return (d.old || t('noProject')) + ' → ' + (d.new || t('noProject'));
       if (r.action === 'project_create') return d.name + (d.code ? ' · ' + d.code : '');
@@ -376,6 +378,7 @@ const AuthView = {
   },
   template: `
   <div class="auth-page">
+    <a v-if="store.portalUrl" class="portal-link portal-link-auth" :href="store.portalUrl" :title="t('portalTitle')"><el-icon><ArrowLeft /></el-icon><span>{{ t('portalBack') }}</span></a>
     <div class="auth-card">
       <div class="brand auth-brand"><div class="brand-mark" aria-hidden="true"></div>
         <div><div class="brand-name dark">{{ t('appName') }}</div><div class="brand-sub">SIPG Bayport</div></div></div>
@@ -1689,12 +1692,17 @@ const UsersView = {
       try { await api('/api/departments/' + d.id, { method: 'PUT', json: { see_all: v } }); d.see_all = v ? 1 : 0; ElMessage.success(t('saved')); }
       catch (e) { ElMessage.error(e.message); }
     }
+    async function toggleDeptModule(d, key, on) {
+      const off = on ? (d.modules_off || []).filter(k => k !== key) : (d.modules_off || []).concat([key]);
+      try { d.modules_off = (await api('/api/departments/' + d.id + '/modules', { method: 'PUT', json: { modules_off: off } })).modules_off; ElMessage.success(t('saved')); }
+      catch (e) { ElMessage.error(e.message); }
+    }
     async function deleteDept(d) {
       try { await ElMessageBox.confirm(t('deleteDeptConfirm', { n: d.name }), t('remove'), { type: 'warning', confirmButtonText: t('remove'), cancelButtonText: t('no') }); } catch (e) { return; }
       try { await api('/api/departments/' + d.id, { method: 'DELETE' }); ElMessage.success(t('deleted')); loadAll(); } catch (e) { ElMessageBox.alert(e.message, t('remove'), { type: 'warning' }); }
     }
     return { modules, setModule, actionPerms, MODULES, tab, users, pending, apDlg, ap, openApprove, approve, reject, roles, perms, depts, loading, dlg, busy, form, openNew, openEdit, submit, suggestPositions,
-      roleDlg, roleForm, newRole, saveRole, togglePerm, roleCmd, deptDlg, deptForm, newDept, editDept, saveDept, toggleSeeAll, deleteDept, store, roleName, go };
+      roleDlg, roleForm, newRole, saveRole, togglePerm, roleCmd, deptDlg, deptForm, newDept, editDept, saveDept, toggleSeeAll, toggleDeptModule, deleteDept, store, roleName, go };
   },
   template: `
   <div class="users">
@@ -1793,6 +1801,21 @@ const UsersView = {
               <template #header><div>{{ roleName(r.key) }}</div><div class="muted small">{{ t('nUsers', { n: r.users }) }}</div></template>
               <template #default="{ row }">
                 <el-checkbox :model-value="r.permissions.includes(row.perm)" :disabled="r.key === 'admin'" @change="v => togglePerm(r, row.perm, v)" />
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <div class="card">
+          <h2>{{ t('modulesByDept') }}</h2>
+          <div class="muted small mb">{{ t('modulesByDeptHelp') }}</div>
+          <el-table :data="MODULES" style="width:100%" class="perm-matrix" :empty-text="t('noDepts')">
+            <el-table-column :label="t('module')" min-width="200" fixed>
+              <template #default="{ row }"><div>{{ t('mod_' + row.key) }}</div>
+                <div v-if="modules.find(m => m.key === row.key && !m.enabled)" class="small warn">{{ t('modOffCompany') }}</div></template></el-table-column>
+            <el-table-column v-for="d in depts" :key="d.id" min-width="110" align="center">
+              <template #header><div>{{ d.name }}</div><div class="muted small">{{ t('nUsers', { n: d.users }) }}</div></template>
+              <template #default="{ row }">
+                <el-checkbox :model-value="!(d.modules_off || []).includes(row.key)" @change="v => toggleDeptModule(d, row.key, v)" />
               </template>
             </el-table-column>
           </el-table>
@@ -2273,7 +2296,7 @@ const Root = {
           await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
           s.user = null;
         }
-        store.user = s.user; store.needsSetup = s.needs_setup;
+        store.user = s.user; store.needsSetup = s.needs_setup; store.portalUrl = s.portal_url || '';
       }
       catch (e) { store.user = null; }
       store.authChecked = true;
@@ -2332,6 +2355,7 @@ const Root = {
       <AuthView v-if="!store.user" />
       <div v-else class="shell" :class="{ 'shell-ai': store.route.name === 'ai' }">
         <aside class="nav">
+          <a v-if="store.portalUrl" class="portal-link" :href="store.portalUrl" :title="t('portalTitle')"><el-icon><ArrowLeft /></el-icon><span>{{ t('portalBack') }}</span></a>
           <div class="brand"><div class="brand-mark" aria-hidden="true"></div>
             <div><div class="brand-name">{{ t('appName') }}</div><div class="brand-sub">SIPG Bayport</div></div></div>
           <el-menu :default-active="active" @select="k => go(k)" background-color="transparent" text-color="#C9D3DD" active-text-color="#ffffff" class="nav-menu">

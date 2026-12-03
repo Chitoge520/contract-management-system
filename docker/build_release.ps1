@@ -48,6 +48,7 @@ Write-Lf "$out\gateway\conf.d\README.md" (Get-Content -Raw -Encoding UTF8 "docke
 Write-Lf "$out\gateway\conf.d\portal.conf" (Get-Content -Raw -Encoding UTF8 "docker\gateway\conf.d\portal.conf")
 New-Item -ItemType Directory -Force -Path "$out\gateway\portal" | Out-Null
 foreach ($f in 'index.html','portal.css','portal.svg','portal.js') { Write-Lf "$out\gateway\portal\$f" (Get-Content -Raw -Encoding UTF8 "docker\gateway\portal\$f") }
+Copy-Item "docker\gateway\portal\install-ca.bat" "$out\gateway\portal\"
 Write-Lf "$out\VERSION" "$version`n"
 
 Write-Host ""
@@ -55,3 +56,15 @@ Write-Host "Release: $out"
 Write-Host "  contract-register-$version.tar  sha256 $h1"
 Write-Host "  nginx-image.tar                 sha256 $h2"
 Write-Host "Upload the folder to the server's /tmp with the deploy key, then: bash /tmp/contract-register-$version/deploy.sh"
+
+# Intranet code copy: mirror every GitHub branch to the server's repository (remote "intranet", see README-docker.md)
+if (git remote 2>$null | Select-String -Quiet '^intranet$') {
+  Write-Host "==> mirror branches to the intranet repository"
+  git fetch -q --prune origin
+  $specs = @()
+  foreach ($r in (git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin)) {
+    if ($r -ne 'HEAD') { $specs += ('+refs/remotes/origin/' + $r + ':refs/heads/' + $r) }
+  }
+  git push -q --prune intranet $specs --tags
+  if ($LASTEXITCODE) { Write-Warning 'intranet repository not updated (VPN connected?)' }
+}
