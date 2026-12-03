@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>SIPG Bayport 办公系统</title>
+<link rel="icon" href="/portal.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/portal.css">
+<script src="/portal.js" defer></script>
+</head>
+<body>
+<div class="scene" aria-hidden="true">
+  <div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div>
+  <div class="beam"></div>
+  <div class="grid"></div>
+  <div class="noise"></div>
+</div>
+
+<header class="nav">
+  <div class="wrap nav-row">
+    <span class="brand"><img src="/portal.svg" alt="" width="20" height="20">SIPG Bayport</span>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>办公系统</h1>
+  </section>
+
+  <ul class="systems">
+    <li>
+      <a class="system" href="https://__HOST__:8444/">
+        <span class="mark mark-contract" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="name">合同管理系统</span>
+        <span class="name-en" lang="en">Contract Register</span>
+        <span class="desc">合同台账 · 付款跟踪 · AI 助手</span>
+        <span class="go"><span class="addr">__HOST__:8444</span><span class="open" aria-hidden="true">→</span></span>
+      </a>
+    </li>
+    <li>
+      <a class="system" href="https://__HOST__:8443/">
+        <span class="mark mark-weibao" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M7 25V9h18M11 9v4m4-4v4m4-4v4M7 25h10" stroke="#F0B323" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>
+        </span>
+        <span class="name">工程维保</span>
+        <span class="name-en" lang="en">Maintenance</span>
+        <span class="desc">维保计划 · 设备台账</span>
+        <span class="go"><span class="addr">__HOST__:8443</span><span class="open" aria-hidden="true">→</span></span>
+      </a>
+    </li>
+  </ul>
+
+  <section class="first-time" id="cert">
+    <h2>内网证书</h2>
+    <p>如浏览器提示连接不安全，请在本机安装内网根证书，每台电脑仅需安装一次。</p>
+    <ol>
+      <li><a href="/ca.crt" download="SIPG-Bayport-Intranet-CA.crt">下载内网根证书</a>，打开后选择"安装证书"。</li>
+      <li>存储位置选择"当前用户"。</li>
+      <li>选择"将所有的证书都放入下列存储"，指定"受信任的根证书颁发机构"。</li>
+      <li>安装完成后重新启动浏览器。</li>
+    </ol>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <span>SIPG Bayport</span>
+</footer>
+</body>
+</html>

@@ -2,11 +2,13 @@
 
 按《内网服务器安全开发规范》部署：程序和 nginx 都在 Docker 里，程序端口只绑 `127.0.0.1`，同事统一通过 nginx 用 HTTPS 访问；服务器不需要上外网，也不需要 sudo（运维账号在 docker 组里即可）。
 
+同事只需要记一个地址：**办公门户 `https://<服务器>`**，门户页列出这台服务器上的所有系统，点击进入；第一次使用时，门户页上有安装内网证书的说明。
+
 ## 服务器上的目录
 
 | 位置 | 内容 |
 |---|---|
-| `~/apps/gateway/` | 这台服务器统一的 HTTPS 入口（nginx，监听 80 / 443）。`conf.d/` 里每个程序一个站点文件，`certs/` 是证书 |
+| `~/apps/gateway/` | 这台服务器统一的 HTTPS 入口（nginx）。`conf.d/` 里每个程序一个站点文件，`portal/` 是门户页，`certs/` 是证书，`ca/` 是内网 CA |
 | `~/apps/contract-register/` | 合同系统：`docker-compose.yml`、`.env`（版本号、端口、服务器名）、脚本 |
 | `~/apps/contract-register/data/` | 全部数据：数据库、合同原件、付款凭证、设置、密钥文件 `secret.key`（权限 700） |
 | `~/backups/contract-register/` | 每日备份（03:00，保留 14 天），`backup.log` 每次写一行 `backup ok` 或 `backup FAILED` |
@@ -15,8 +17,11 @@
 
 | 端口 | 用途 | 访问范围 |
 |---|---|---|
-| 80 / 443 | nginx（gateway），80 只跳转到 443 | 内网 |
+| 80 / 443 | nginx：办公门户（80 只跳转到 443） | 内网 |
+| 8444 | nginx：合同系统（HTTPS） | 内网 |
 | 127.0.0.1:8100 | 合同系统程序 | 仅本机（nginx） |
+
+新程序接入时：在 `conf.d/` 加站点文件（自己的 HTTPS 端口），在 `docker/gateway/portal/index.html` 里加一张卡片，登记端口。
 
 ## 发布一个新版本
 

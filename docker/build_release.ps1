@@ -45,6 +45,9 @@ foreach ($f in 'docker-compose.yml','deploy.sh','backup.sh','restore-check.sh','
 Write-Lf "$out\README-docker.md" (Get-Content -Raw -Encoding UTF8 "docker\README-docker.md")
 foreach ($f in 'docker-compose.yml','nginx.conf') { Write-Lf "$out\gateway\$f" (Get-Content -Raw -Encoding UTF8 "docker\gateway\$f") }
 Write-Lf "$out\gateway\conf.d\README.md" (Get-Content -Raw -Encoding UTF8 "docker\gateway\conf.d\README.md")
+Write-Lf "$out\gateway\conf.d\portal.conf" (Get-Content -Raw -Encoding UTF8 "docker\gateway\conf.d\portal.conf")
+New-Item -ItemType Directory -Force -Path "$out\gateway\portal" | Out-Null
+foreach ($f in 'index.html','portal.css','portal.svg','portal.js') { Write-Lf "$out\gateway\portal\$f" (Get-Content -Raw -Encoding UTF8 "docker\gateway\portal\$f") }
 Write-Lf "$out\VERSION" "$version`n"
 
 Write-Host ""
