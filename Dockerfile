@@ -15,19 +15,18 @@ COPY app/static ./static-src
 RUN node compile.mjs ./static-src ./static
 
 # ---- stage 2: the application
-# python 3.12.16, Debian 12
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+# Shared base image of the SIPG intranet (repository sipg-intranet, folder python-base; build it first with
+# python-base\build.ps1): python:3.12-slim-bookworm pinned by digest (Python 3.12.16, Debian 12), tzdata,
+# TZ=Asia/Jerusalem, PYTHONDONTWRITEBYTECODE / PYTHONUNBUFFERED / PIP_NO_CACHE_DIR / PIP_DISABLE_PIP_VERSION_CHECK,
+# non-root user app (uid 1000) owning /app/data.
+FROM sipg/python-base:3.12.16-bookworm
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TZ=Asia/Jerusalem \
-    CMS_TRUST_PROXY=1
+ENV CMS_TRUST_PROXY=1
 
-# libgl1 / libglib2.0-0: OpenCV (offline OCR and captcha images); tzdata: local times in the audit log
+# libgl1 / libglib2.0-0: OpenCV (offline OCR and captcha images)
+USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 tzdata \
+ && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -38,11 +37,8 @@ COPY app ./app
 COPY --from=web /build/static ./app/static
 COPY run.py ./
 
-RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin cms \
- && mkdir -p /app/data \
- && chown cms:cms /app/data \
- && python -c "import compileall, sys; sys.exit(0 if compileall.compile_dir('/app/app', quiet=1) else 1)"
-USER cms
+RUN python -c "import compileall, sys; sys.exit(0 if compileall.compile_dir('/app/app', quiet=1) else 1)"
+USER app
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

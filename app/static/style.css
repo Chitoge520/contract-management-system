@@ -416,3 +416,12 @@ mark { background: #FFE9A8; }
 .module-row:first-of-type { border-top: 0; }
 .module-checks { display: flex; flex-wrap: wrap; gap: 0 14px; }
 .mb { margin-bottom: 10px; }
+
+/* back to the office portal (same as the maintenance system) */
+.portal-link { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; color: rgba(255,255,255,.6);
+  text-decoration: none; font-size: 13px; line-height: 1; padding: 6px 8px; margin: -6px 0 14px 2px; border-radius: 6px; }
+.portal-link:hover { color: #fff; background: rgba(255,255,255,.06); }
+.portal-link:focus-visible { outline: 2px solid var(--sea); outline-offset: 2px; }
+.portal-link .el-icon { font-size: 14px; }
+.auth-page { position: relative; }
+.portal-link-auth { position: absolute; top: 18px; left: 18px; margin: 0; }

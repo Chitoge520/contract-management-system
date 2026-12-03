@@ -55,7 +55,7 @@ for f in docker-compose.yml nginx.conf; do
 done
 [ -d "$GW/conf.d" ] && cp -r "$GW/conf.d" "$TMP/config/gateway/"
 [ -d "$GW/certs" ] && cp -r "$GW/certs" "$TMP/config/gateway/"
-[ -d "$GW/ca" ] && cp -r "$GW/ca" "$TMP/config/gateway/"      # intranet CA (key included: keep backups confidential)
+[ -d "$GW/ca" ] && cp -r "$GW/ca" "$TMP/config/gateway/"      # intranet CA certificate (the private key is kept offline)
 
 (umask 077; tar -czf "$OUT" -C "$TMP" data config) || fail "打包失败"
 chmod 600 "$OUT"

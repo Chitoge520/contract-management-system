@@ -158,3 +158,14 @@ h1 [lang="en"] { color: transparent; font-weight: 500; }
 .foot a { color: var(--text-3); text-decoration: none; }
 .foot a:hover { color: var(--text); }
 .hero { padding-bottom: 48px; }
+
+.first-time .cert-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 18px 0 14px; }
+.first-time a.cert-btn { display: inline-block; padding: 9px 18px; border-radius: 10px; background: var(--accent); color: #08090A; font-weight: 600; font-size: 14px; text-decoration: none; }
+.first-time a.cert-btn:hover { filter: brightness(1.1); }
+.first-time a.cert-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+.first-time .cert-hint { color: var(--text-2); font-size: 13px; }
+.first-time .cert-manual { margin-top: 6px; color: var(--text-2); font-size: 14px; }
+.first-time .cert-manual summary { cursor: pointer; color: var(--text); padding: 4px 0; }
+.first-time .cert-manual ol { margin: 8px 0 10px; }
+.first-time .cert-manual p { margin: 0; font-size: 13px; }
+.first-time code { font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--card-hover); color: var(--text); }

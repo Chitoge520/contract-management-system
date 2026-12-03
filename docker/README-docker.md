@@ -27,6 +27,7 @@
 
 1. **在管理员电脑上**（Docker Desktop，能上外网）：本地测试通过后运行
    `powershell -ExecutionPolicy Bypass -File docker\build_release.ps1`。
+   程序镜像基于内网统一基础镜像 `sipg/python-base:3.12.16-bookworm`（仓库 sipg-intranet 的 `python-base/`），本机没有时先运行该目录的 `build.ps1`。
    生成 `docker\dist\contract-register-<版本>\`，里面有程序镜像、nginx 镜像（按官方 digest 拉取）、各自的 `.sha256`，以及部署脚本。
 2. 用该程序的部署密钥上传到服务器 `/tmp`：
    `scp -i ~/.ssh/contract_register_intranet -r docker\dist\contract-register-<版本> develop@<服务器>:/tmp/`
@@ -61,7 +62,16 @@ docker compose up -d
 
 ## HTTPS 证书
 
-第一次部署时自动生成一个内网 CA（`~/apps/gateway/ca/`，有效期 10 年）并用它签发服务器证书（服务器 IP，825 天）。员工电脑打开 `http://<服务器>/ca.crt` 下载 CA 证书，双击 → 安装证书 → 本地计算机 → 放到"受信任的根证书颁发机构"，浏览器就不再提示；以后这台服务器上的其他程序用同一个 CA 签发，不用再装。服务器证书到期前删除 `~/apps/gateway/certs/server.crt` 再运行一次 deploy.sh 即可重新签发。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/fullchain.crt`（服务器证书 + 中间证书）和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
+第一次部署时自动生成一个内网 CA（`~/apps/gateway/ca/`，有效期 10 年）并用它签发服务器证书（服务器 IP，825 天）。员工电脑打开 `http://<服务器>/ca.crt` 下载 CA 证书，双击 → 安装证书 → 本地计算机 → 放到"受信任的根证书颁发机构"，浏览器就不再提示；以后这台服务器上的其他程序用同一个 CA 签发，不用再装。CA 私钥 `ca.key` 不放在服务器上：首次安装后已移到管理员电脑离线保存（拿到它的人可以签发任何网站的证书，员工电脑都会信任）。服务器证书到期前（当前到 2029-03），把 `ca.key` 临时拷回 `~/apps/gateway/ca/`（权限 600），删除 `~/apps/gateway/certs/server.crt`，运行一次 deploy.sh 重新签发，完成后再删除服务器上的 `ca.key`。私钥不在时 deploy.sh 会停止并提示，不会生成新的 CA。以后有公司内部 CA 时，把签发的证书换成 `~/apps/gateway/certs/fullchain.crt`（服务器证书 + 中间证书）和 `server.key`，再运行 `cd ~/apps/gateway && docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`。
+
+## 内网代码仓库
+
+服务器上保存一份代码副本：`~/git/contract-management-system.git`（纯 git 仓库，仅通过 SSH 访问，不开放端口）。每天 03:20 打包备份到 `~/backups/git/`，保留 14 天。
+
+- 访问密钥：管理员电脑上的 `~/.ssh/git_intranet`，服务器上限定为只能推送和拉取代码（git-shell），不能登录执行命令。`~/.ssh/config` 中配置主机别名 `intranet-git`。
+- 地址：`intranet-git:git/contract-management-system.git`
+- 同步：`build_release.ps1` 每次打包后，自动把 GitHub 上的全部分支同步到内网仓库（需连接 VPN）。
+- GitHub 无法访问时：`git clone intranet-git:git/contract-management-system.git`，在本地修改后推送到内网仓库并照常打包发布。
 
 ## 更新依赖版本
 
@@ -71,4 +81,4 @@ docker compose up -d
 docker run -i --rm python:3.12-slim-bookworm sh -c "pip install -q pip-tools && cat > /tmp/r.in && cd /tmp && pip-compile -q --generate-hashes --strip-extras -o - r.in" < requirements.txt
 ```
 
-Dockerfile 里的基础镜像和 `build_release.ps1` 里的 nginx 都按 digest 固定，升级时换成新版本的官方 digest。
+Python 基础镜像统一在 sipg-intranet 的 `python-base/Dockerfile` 里按 digest 固定，升级时改那里并重建所有程序；`build_release.ps1` 里的 nginx 同样按 digest 固定，升级时换成新版本的官方 digest。

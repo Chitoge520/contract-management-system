@@ -353,8 +353,15 @@ def step_security(c):
     c.execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts)")
 
 
+# ---------------------------------------------------------------- step 8
+# Module management per department: modules switched off for everyone in a department.
+def step_dept_modules(c):
+    if "modules_off" not in _columns(c, "departments"):
+        c.execute("ALTER TABLE departments ADD COLUMN modules_off TEXT")   # JSON list of module keys, NULL = none
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security]
+              step_security, step_dept_modules]
 LATEST = len(MIGRATIONS)
 
 
