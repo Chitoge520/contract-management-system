@@ -278,9 +278,12 @@ mark { background: #FFE9A8; }
 .rule.bad { color: var(--red); }
 .auth-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; gap: 10px; flex-wrap: wrap; }
 .auth-foot .lang-link { margin-top: 0; }
-.tab-badge { margin-left: 6px; vertical-align: 1px; }
+/* count badges next to a label: the wrapper takes no line height of its own, so the number centres on the text */
+.tab-badge, .nav-badge { display: inline-flex; align-items: center; line-height: 1; height: auto; vertical-align: middle; }
+.tab-badge { margin-left: 6px; }
 .tab-badge .el-badge__content { border: 0; }
-.nav-badge { margin-left: auto; }
+.nav-badge { margin-left: auto; padding-left: 8px; flex-shrink: 0; }
+.el-menu-item:has(.nav-badge) > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .nav-badge .el-badge__content { border: 0; }
 
 /* captcha on the sign-in form */
