@@ -38,7 +38,7 @@ window.I18N = {
     itemsTitle: '明细查询', itemsSub: '跨合同查询每一项服务、模块或货物及其金额', itemsSearch: '搜索项目名称或描述，例如 maintenance、PDA、培训',
     contract: '合同', onlyConfirmed: '只看已确认', sumBy: '合计',
     settingsTitle: '设置', aiModel: 'AI 模型', provider: '服务商', baseUrl: '接口地址', model: '模型名称', apiKey: 'API Key',
-    apiKeySet: '已设置，留空表示不修改', maxTokens: '最大输出 tokens', test: '测试连接', testOk: '连接成功', testFail: '连接失败',
+    apiKeySet: '已设置，留空表示不修改', maxTokens: '最大输出 tokens', maxTokensHelp: '建议 131072。此为上限，按实际用量计费', test: '测试连接', testOk: '连接成功', testFail: '连接失败',
     privacyTitle: '数据与隐私', privacyText: '合同原件、识别出的完整文本和数据库都只保存在本机 data 文件夹。调用 AI 时只发送已遮盖银行账号、税号、注册号等信息的文本。API Key 保存在本机 data/config.json。',
     backupTitle: '备份', backupText: '下载包含数据库和全部合同原件的压缩包。恢复时把压缩包里的 data 文件夹覆盖到程序目录即可。', backupBtn: '下载备份',
 
@@ -168,7 +168,7 @@ window.I18N = {
     itemsTitle: 'Line items', itemsSub: 'Every priced service, module or goods line across all contracts', itemsSearch: 'Search item name or description, e.g. maintenance, PDA, training',
     contract: 'Contract', onlyConfirmed: 'Confirmed only', sumBy: 'Total',
     settingsTitle: 'Settings', aiModel: 'AI model', provider: 'Provider', baseUrl: 'API base URL', model: 'Model', apiKey: 'API key',
-    apiKeySet: 'Already set — leave blank to keep', maxTokens: 'Max output tokens', test: 'Test connection', testOk: 'Connected', testFail: 'Connection failed',
+    apiKeySet: 'Already set — leave blank to keep', maxTokens: 'Max output tokens', maxTokensHelp: '131072 recommended. A limit only; you pay for actual use', test: 'Test connection', testOk: 'Connected', testFail: 'Connection failed',
     privacyTitle: 'Data and privacy', privacyText: 'Original files, full text and the database stay in the local data folder. Only text with bank, tax and registration numbers masked is sent to AI. The API key is stored in data/config.json on this computer.',
     backupTitle: 'Backup', backupText: 'Download a zip with the database and all original files. To restore, copy its data folder over the program folder.', backupBtn: 'Download backup',
 

@@ -2397,7 +2397,8 @@ const SettingsView = {
         <el-form-item :label="t('model')"><el-input v-model="cfg.model" placeholder="deepseek-chat / qwen-plus / qwen-max" /></el-form-item>
         <el-form-item :label="t('apiKey')">
           <el-input v-model="cfg.api_key" type="password" show-password :placeholder="keySet ? keyMask + '  (' + t('apiKeySet') + ')' : 'sk-...'" /></el-form-item>
-        <el-form-item :label="t('maxTokens')"><el-input-number v-model="cfg.max_tokens" :min="1024" :max="32768" :step="1024" /></el-form-item>
+        <el-form-item :label="t('maxTokens')"><el-input-number v-model="cfg.max_tokens" :min="1024" :max="393216" :step="8192" />
+          <span class="muted small ml-s">{{ t('maxTokensHelp') }}</span></el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="save">{{ t('save') }}</el-button>
           <el-button :loading="testing" @click="test">{{ t('test') }}</el-button>

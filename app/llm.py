@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -32,6 +33,9 @@ DEFAULT_CONFIG = {"provider": "deepseek", "base_url": PROVIDERS["deepseek"]["bas
                   "modules_disabled": []}            # modules switched off for everybody (auth.MODULES keys)
 
 MAX_INPUT_CHARS = 180_000
+MAX_OUTPUT_TOKENS = 393_216        # highest value accepted in Settings
+RETRY_OUTPUT_TOKENS = 131_072      # allowance of the automatic second attempt after a cut-off answer
+MAX_SECONDS = 1800                 # one answer, however long it keeps streaming
 
 
 def _read_file():
@@ -92,6 +96,10 @@ def save_config(new):
             if k == "api_key" and new[k] == "__keep__":
                 continue
             cfg[k] = new[k]
+    try:
+        cfg["max_tokens"] = min(MAX_OUTPUT_TOKENS, max(1024, int(cfg.get("max_tokens") or 8192)))
+    except (TypeError, ValueError):
+        cfg["max_tokens"] = DEFAULT_CONFIG["max_tokens"]
     if cfg.get("base_url") != old_url:
         check_base_url(cfg["base_url"])
     stored = dict(cfg)
@@ -191,7 +199,13 @@ def _parse_json(content):
         raise
 
 
-def chat(messages, cfg=None, json_mode=True, max_tokens=None):
+class OutputTruncated(RuntimeError):
+    pass
+
+
+def chat(messages, cfg=None, json_mode=True, max_tokens=None, extra=None):
+    """One complete answer. Read as a stream, so that a long answer does not run into the time limit: `timeout` is
+    the longest silence, not the whole answer. Raises OutputTruncated when the allowance is used up."""
     cfg = cfg or load_config()
     fake = os.environ.get("CMS_FAKE_LLM")
     if fake:  # test hook: return a canned response file
@@ -200,26 +214,63 @@ def chat(messages, cfg=None, json_mode=True, max_tokens=None):
         raise RuntimeError("未配置 API Key，请到“设置”页面填写 / API key not configured (Settings)")
     check_base_url(cfg["base_url"])
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
-    payload = {"model": cfg["model"], "messages": messages, "temperature": 0,
-               "max_tokens": max_tokens or int(cfg.get("max_tokens") or 8192)}
+    payload = {"model": cfg["model"], "messages": messages, "temperature": 0, "stream": True,
+               "max_tokens": max_tokens or int(cfg.get("max_tokens") or 8192), **(extra or {})}
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
-    with httpx.Client(timeout=float(cfg.get("timeout") or 300), trust_env=True) as client:
-        r = client.post(url, json=payload, headers=headers)
-    if r.status_code >= 400:
-        raise RuntimeError(f"LLM API error {r.status_code}: {r.text[:500]}")
-    data = r.json()
-    choice = data["choices"][0]
-    if choice.get("finish_reason") == "length":
-        raise RuntimeError("模型输出被截断（合同条目过多），请在设置中调大 max_tokens / output truncated, raise max_tokens")
-    return choice["message"]["content"]
+    text, finish, done, started = [], None, False, time.monotonic()
+    with httpx.Client(timeout=httpx.Timeout(float(cfg.get("timeout") or 300), connect=20), trust_env=True) as client:
+        with client.stream("POST", url, json=payload, headers=headers) as r:
+            if r.status_code >= 400:
+                raise RuntimeError(f"LLM API error {r.status_code}: {r.read().decode('utf-8', 'ignore')[:500]}")
+            for line in r.iter_lines():
+                if time.monotonic() - started > MAX_SECONDS:
+                    raise TimeoutError("answer took too long")
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    done = True
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                for ch in chunk.get("choices") or []:
+                    finish = ch.get("finish_reason") or finish
+                    text.append((ch.get("delta") or {}).get("content") or "")
+    if finish == "length":
+        raise OutputTruncated("合同内容较多，AI 输出超过长度上限，自动重试后仍未完成。请在“设置”中调大“最大输出 tokens” / "
+                              "The AI answer exceeded the output limit; raise the max output tokens in Settings")
+    if not finish and not done:
+        raise httpx.RemoteProtocolError("the answer was interrupted")
+    return "".join(text)
+
+
+def chat_long(messages, cfg):
+    """chat(), repeated with a larger allowance when the answer was cut off, the last time without the model's
+    reasoning (it counts as output and can be longer than the answer)."""
+    limit = int(cfg.get("max_tokens") or 8192)
+    larger = max(limit, RETRY_OUTPUT_TOKENS)
+    attempts = [(limit, None)] + ([(larger, None)] if larger > limit else []) + [(larger, {"thinking": {"type": "disabled"}})]
+    cut = None
+    for tokens, extra in attempts:
+        try:
+            return chat(messages, cfg, max_tokens=tokens, extra=extra)
+        except OutputTruncated as e:
+            cut = e
+        except RuntimeError as e:
+            if cut and "LLM API error 4" in str(e):   # this provider has a lower limit or no such switch
+                continue
+            raise
+    raise cut
 
 
 def extract_contract(pages):
     cfg = load_config()
     prompt, truncated = build_user_prompt(pages)
-    content = chat([{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}], cfg)
+    content = chat_long([{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}], cfg)
     data = _parse_json(content)
     if truncated:
         data.setdefault("risk_notes_zh", []).append("合同文本过长，仅分析了前部分内容，请人工核对后续页。")
