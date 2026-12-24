@@ -1,6 +1,7 @@
 """SQLite storage. One file: data/contracts.db"""
 import json
 import sqlite3
+from contextlib import contextmanager
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -92,6 +93,18 @@ def ex(sql, args=()):
         cur = c.execute(sql, args)
         c.commit()
         return cur.lastrowid
+
+
+@contextmanager
+def tx():
+    """Several statements in one transaction: committed together, or rolled back on an exception."""
+    with _lock:
+        c = connect()
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()
 
 
 def ex_count(sql, args=()):

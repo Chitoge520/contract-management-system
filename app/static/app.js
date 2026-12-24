@@ -21,7 +21,7 @@ const STATUSES = ['queued', 'reading', 'extracting', 'review', 'confirmed', 'fai
 const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
-const ACTIONS = ['modules', 'project', 'project_create', 'project_update', 'project_delete', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_modules', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
+const ACTIONS = ['modules', 'project', 'project_create', 'project_update', 'project_delete', 'project_stages', 'project_file_add', 'project_file_delete', 'project_file_download', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_modules', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
   'lifecycle_status', 'notes', 'login', 'logout', 'download', 'login_failed', 'setup', 'user_create', 'user_update', 'password_change', 'settings', 'export', 'backup'];
 // permission check: 'admin' = administrators; otherwise a permission key such as 'contract.upload'
 const can = p => !!store.user && (p === 'admin' ? store.user.role === 'admin' : (store.user.permissions || []).includes(p));
@@ -97,7 +97,7 @@ function statusTag(s) {
   return { review: 'warning', confirmed: 'success', failed: 'danger', queued: 'info', reading: 'primary', extracting: 'primary' }[s] || 'info';
 }
 function go(name, id, query) {
-  let h = name === 'list' ? '#/' : name === 'detail' ? '#/c/' + id : name === 'ai' ? '#/ai' + (id ? '/' + id : '') : '#/' + name;
+  let h = name === 'list' ? '#/' : name === 'detail' ? '#/c/' + id : name === 'project' ? '#/p/' + id : name === 'ai' ? '#/ai' + (id ? '/' + id : '') : '#/' + name;
   if (query) h += '?' + new URLSearchParams(query).toString();
   location.hash = h;
 }
@@ -107,6 +107,8 @@ function parseHash() {
   const query = Object.fromEntries(new URLSearchParams(qs || ''));
   const m = h.match(/^c\/(\d+)/);
   if (m) return { name: 'detail', id: Number(m[1]), query };
+  const mp = h.match(/^p\/(\d+)/);
+  if (mp) return { name: 'project', id: Number(mp[1]), query };
   const ma = h.match(/^ai(?:\/(\d+))?/);
   if (ma) return { name: 'ai', id: ma[1] ? Number(ma[1]) : null, query };
   for (const n of ['audit', 'users', 'settings', 'payments', 'projects']) if (h.startsWith(n)) return { name: n, id: null, query };
@@ -191,6 +193,9 @@ const AuditDetail = {
       if (r.action === 'project_delete') return d.name + (d.contracts ? ' · ' + t('projectDeletedContracts', { n: d.contracts }) : '');
       if (r.action === 'project_update') return d.name + ': ' + Object.keys(d.changes || {}).map(k => t('pj_' + k)).join(', ');
       if (r.action === 'payment_file_add' || r.action === 'payment_file_delete') return d.payment + ' · ' + d.file;
+      if (r.action === 'project_file_add' || r.action === 'project_file_delete') return d.project + ' · ' + d.stage + ' · ' + d.file;
+      if (r.action === 'project_file_download') return d.project + ' · ' + d.file;
+      if (r.action === 'project_stages') return (d.order || []).join(' → ');
       if (r.action === 'extracted') return (d.model || '') + (d.items != null ? ' · ' + d.items + ' items' : '');
       if (r.action === 'extract_failed') return d.error;
       if (r.action === 'upload' || r.action === 'delete') return d.file === r.contract_label ? '' : d.file;
@@ -1028,13 +1033,30 @@ const ProjectsView = {
       try { await api('/api/projects/' + p.id, { method: 'DELETE' }); ElMessage.success(t('deleted')); load(); }
       catch (e) { ElMessage.error(e.message); }
     }
-    return { rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go };
+    // stage list (administrators): rename, reorder, add, remove
+    const stDlg = ref(false); const stRows = ref([]); const stBusy = ref(false);
+    async function openStages() {
+      try { stRows.value = (await api('/api/project-stages')).map(s => ({ id: s.id, name: s.name })); stDlg.value = true; }
+      catch (e) { ElMessage.error(e.message); }
+    }
+    function moveStage(i, d) { const r = stRows.value; const j = i + d; if (j < 0 || j >= r.length) return; [r[i], r[j]] = [r[j], r[i]]; }
+    async function saveStages() {
+      stBusy.value = true;
+      try { await api('/api/project-stages', { method: 'PUT', json: { stages: stRows.value } }); stDlg.value = false; ElMessage.success(t('saved')); }
+      catch (e) { ElMessage.error(e.message); }
+      stBusy.value = false;
+    }
+    return { rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
+      stDlg, stRows, stBusy, openStages, moveStage, saveStages };
   },
   template: `
   <div>
     <div class="ph">
       <div><h1>{{ t('navProjects') }}</h1><div class="sub">{{ t('projectsSub') }}</div></div>
-      <div class="actions"><el-button v-if="can('project.manage')" type="primary" @click="openNew"><el-icon><Plus /></el-icon>{{ t('newProject') }}</el-button></div>
+      <div class="actions">
+        <el-button v-if="can('admin')" @click="openStages"><el-icon><Setting /></el-icon>{{ t('stageSettings') }}</el-button>
+        <el-button v-if="can('project.manage')" type="primary" @click="openNew"><el-icon><Plus /></el-icon>{{ t('newProject') }}</el-button>
+      </div>
     </div>
     <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input></div>
     <div class="panel" v-loading="loading">
@@ -1052,8 +1074,9 @@ const ProjectsView = {
             <el-progress :percentage="Math.round(100 * row.paid / row.nodes)" :show-text="false" :stroke-width="5" :status="row.paid === row.nodes ? 'success' : ''" />
             <el-tag v-if="row.overdue" type="danger" size="small" effect="plain" class="mt-xs">{{ t('ps_overdue') }} {{ row.overdue }}</el-tag>
           </template><span v-else class="muted">—</span></template></el-table-column>
-        <el-table-column :width="vw >= 640 ? 230 : 90" align="right">
+        <el-table-column :width="vw >= 640 ? 300 : 110" align="right">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="go('project', row.id)">{{ t('stageArchive') }}<span v-if="row.files" class="muted">&nbsp;{{ row.files }}</span></el-button>
             <el-button v-if="can('module.payments')" link type="primary" size="small" @click.stop="go('payments', null, { project: row.id, status: '' })">{{ t('navPayments') }}</el-button>
             <template v-if="can('project.manage')">
               <el-button link size="small" @click.stop="openEdit(row)">{{ t('edit') }}</el-button>
@@ -1072,6 +1095,88 @@ const ProjectsView = {
       </el-form>
       <template #footer><el-button @click="dlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="busy" @click="save">{{ t('save') }}</el-button></template>
     </el-dialog>
+    <el-dialog v-model="stDlg" :title="t('stageSettings')" width="480px">
+      <p class="note">{{ t('stageSettingsHelp') }}</p>
+      <div v-for="(s, i) in stRows" :key="s.id || 'n' + i" class="stage-row">
+        <span class="muted num">{{ i + 1 }}</span>
+        <el-input v-model="s.name" maxlength="30" />
+        <el-button link :disabled="i === 0" @click="moveStage(i, -1)" :title="t('moveUp')"><el-icon><ArrowUp /></el-icon></el-button>
+        <el-button link :disabled="i === stRows.length - 1" @click="moveStage(i, 1)" :title="t('moveDown')"><el-icon><ArrowDown /></el-icon></el-button>
+        <el-button link type="danger" :disabled="stRows.length === 1" @click="stRows.splice(i, 1)" :title="t('remove')"><el-icon><Delete /></el-icon></el-button>
+      </div>
+      <el-button class="mt-s" @click="stRows.push({ name: '' })"><el-icon><Plus /></el-icon>{{ t('addStage') }}</el-button>
+      <template #footer><el-button @click="stDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="stBusy" @click="saveStages">{{ t('save') }}</el-button></template>
+    </el-dialog>
+  </div>`,
+};
+
+// ---------- project archive by stage ----------
+const ProjectArchiveView = {
+  mixins: [mixin], props: ['id'],
+  setup(props) {
+    const p = ref(null); const stages = ref([]); const files = ref([]); const loading = ref(true);
+    const cur = ref(Number(store.route.query.stage) || null);
+    async function load() {
+      try {
+        const r = await api('/api/projects/' + props.id + '/archive');
+        p.value = r.project; stages.value = r.stages; files.value = r.files;
+        if (!stages.value.some(s => s.id === cur.value)) cur.value = stages.value.length ? stages.value[0].id : null;
+      } catch (e) { ElMessage.error(e.message); }
+      loading.value = false;
+    }
+    onMounted(load);
+    const shown = computed(() => files.value.filter(f => f.stage_id === cur.value));
+    const curName = computed(() => (stages.value.find(s => s.id === cur.value) || {}).name || '');
+    function count(sid) { return files.value.filter(f => f.stage_id === sid).length; }
+    function onUploaded(res) { files.value.push(...res); }
+    function onUploadError(err) {
+      let msg = String(err && err.message || err);
+      try { msg = JSON.parse(msg).detail || msg; } catch (e) {}
+      ElMessage.error(msg);
+    }
+    async function remove(f) {
+      try { await ElMessageBox.confirm(t('archiveDeleteConfirm', { n: f.file_name }), { type: 'warning' }); } catch (e) { return; }
+      try { await api('/api/project-files/' + f.id, { method: 'DELETE' }); files.value = files.value.filter(x => x.id !== f.id); ElMessage.success(t('deleted')); }
+      catch (e) { ElMessage.error(e.message); }
+    }
+    return { p, stages, files, loading, cur, shown, curName, count, onUploaded, onUploadError, remove, fileSize, go };
+  },
+  template: `
+  <div v-loading="loading">
+    <div class="ph">
+      <div><el-button link @click="go('projects')"><el-icon><ArrowLeft /></el-icon>{{ t('navProjects') }}</el-button>
+        <h1>{{ p ? p.name : '' }}</h1><div class="sub" v-if="p && (p.code || p.note)">{{ [p.code, p.note].filter(Boolean).join(' · ') }}</div></div>
+      <div class="actions"><el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
+    </div>
+    <h2 class="sec">{{ t('stageArchive') }}</h2>
+    <div class="stage-chips" role="tablist">
+      <button v-for="s in stages" :key="s.id" type="button" role="tab" class="stage-chip" :class="{ on: s.id === cur }" :aria-selected="s.id === cur" @click="cur = s.id">
+        {{ s.name }} · {{ count(s.id) }}</button>
+    </div>
+    <div class="panel">
+      <div v-if="can('project.manage') && cur" class="archive-upload">
+        <el-upload drag multiple :action="'/api/projects/' + id + '/stages/' + cur + '/files'" name="files" :show-file-list="false"
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.msg,.eml"
+          :on-success="onUploaded" :on-error="onUploadError">
+          <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
+          <div class="el-upload__text">{{ t('archiveUploadHint', { s: curName }) }}</div>
+          <template #tip><div class="el-upload__tip">{{ t('archiveUploadTip') }}</div></template>
+        </el-upload>
+      </div>
+      <el-table v-if="shown.length" :data="shown" style="width:100%">
+        <el-table-column :label="t('arcFile')" min-width="240">
+          <template #default="{ row }"><a :href="'/api/project-files/' + row.id" target="_blank" rel="noopener" class="t-title">{{ row.file_name }}</a></template></el-table-column>
+        <el-table-column v-if="vw >= 560" :label="t('arcSize')" width="90" align="right"><template #default="{ row }">{{ fileSize(row.size) }}</template></el-table-column>
+        <el-table-column v-if="vw >= 760" :label="t('arcBy')" width="120" prop="uploaded_by" />
+        <el-table-column v-if="vw >= 760" :label="t('arcAt')" width="150"><template #default="{ row }">{{ (row.uploaded_at || '').slice(0, 16) }}</template></el-table-column>
+        <el-table-column :width="lang === 'en' ? 160 : 130" align="right">
+          <template #default="{ row }"><div class="row-acts">
+            <a class="act-link" :href="'/api/project-files/' + row.id + '?download=1'">{{ t('arcDownload') }}</a>
+            <el-button v-if="can('project.manage')" link type="danger" size="small" @click="remove(row)">{{ t('remove') }}</el-button>
+          </div></template></el-table-column>
+      </el-table>
+      <el-empty v-else-if="!loading" :description="t('archiveEmpty')" :image-size="60" />
+    </div>
   </div>`,
 };
 
@@ -2284,7 +2389,7 @@ const SettingsView = {
 // ---------- root ----------
 const Root = {
   mixins: [mixin],
-  components: { AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, PwRules },
+  components: { AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, ProjectArchiveView, PwRules },
   setup() {
     const epLocale = computed(() => store.lang === 'zh' ? ElementPlusLocaleZhCn : ElementPlusLocaleEn);
     function sync() { store.route = parseHash(); window.scrollTo(0, 0); }
@@ -2337,7 +2442,7 @@ const Root = {
       catch (e) { ElMessage.error(e.message); }
     }
     function onUserCmd(cmd) { if (cmd === 'logout') logout(); if (cmd === 'pw') pwDlg.value = true; if (cmd === 'lang') toggleLang(); }
-    const active = computed(() => store.route.name === 'detail' ? 'list' : store.route.name);
+    const active = computed(() => store.route.name === 'detail' ? 'list' : store.route.name === 'project' ? 'projects' : store.route.name);
     const allowed = computed(() => {
       const n = store.route.name;
       if ((n === 'users' || n === 'settings') && !can('admin')) return false;
@@ -2396,6 +2501,7 @@ const Root = {
             <AuditView v-else-if="store.route.name === 'audit'" />
             <PaymentsView v-else-if="store.route.name === 'payments'" :key="'pay' + (store.route.query.project || '')" />
             <ProjectsView v-else-if="store.route.name === 'projects'" />
+            <ProjectArchiveView v-else-if="store.route.name === 'project'" :id="store.route.id" :key="'p' + store.route.id" />
             <AIView v-else-if="store.route.name === 'ai'" :id="store.route.id" />
             <UsersView v-else-if="store.route.name === 'users'" />
             <SettingsView v-else-if="store.route.name === 'settings'" />

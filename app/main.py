@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import access, agent, auth, captcha, db, llm, payments, pipeline, security
+from . import access, agent, archive, auth, captcha, db, llm, payments, pipeline, security
 from .auth import current_user, require
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -31,7 +31,7 @@ MAX_JSON_BYTES = 5 * 1024 * 1024          # any JSON request
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # one upload request (several files); nginx client_max_body_size matches
 MAX_FILE_BYTES = 50 * 1024 * 1024         # one contract file
 # endpoints that receive files; every other request that changes data must be JSON
-MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$")
+MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$|^/api/projects/\d+/stages/\d+/files$")
 
 
 @app.middleware("http")
@@ -964,10 +964,11 @@ def list_projects(user=Depends(projects_user)):
                   f"AND total_amount IS NOT NULL AND {cond} GROUP BY project_id, currency ORDER BY currency", args):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
+    archived = archive.counts()
     for p in db.q("SELECT * FROM projects ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
         out.append(dict(p, contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
-                        overdue=s.get("overdue", 0), values=values.get(p["id"], [])))
+                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0)))
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"]
     return {"projects": out, "without_project": none}
 
@@ -995,10 +996,84 @@ def update_project(pid: int, body: dict = Body(...), user=Depends(require("proje
 @app.delete("/api/projects/{pid}")
 def delete_project(pid: int, user=Depends(require("project.manage"))):
     p = _project(pid)
+    nf = db.q("SELECT count(*) n FROM project_files WHERE project_id=?", (pid,), one=True)["n"]
+    if nf:
+        raise HTTPException(400, f"该项目的阶段归档中还有 {nf} 个文件，请先删除后再删除项目 / "
+                                 f"The project still has {nf} archived files; delete them first")
     n = db.q("SELECT count(*) n FROM contracts WHERE project_id=?", (pid,), one=True)["n"]
     db.ex("DELETE FROM projects WHERE id=?", (pid,))  # its contracts stay, without a project
     auth.log(user, "project_delete", detail={"name": p["name"], "contracts": n})
     return {"ok": True, "contracts": n}
+
+
+# ---------------- project archive by stage ----------------
+def archive_user(user=Depends(projects_user)):
+    """Upload and delete archived files: the projects module plus project management."""
+    if not _has(user, "project.manage"):
+        raise HTTPException(403, "没有权限，请联系管理员 / Permission denied")
+    return user
+
+
+@app.get("/api/project-stages")
+def list_stages(user=Depends(projects_user)):
+    return archive.stages()
+
+
+@app.put("/api/project-stages")
+def save_stages(body: dict = Body(...), user=Depends(admin)):
+    """Administrators: the whole stage list in order, {"stages": [{"id": 1, "name": "立项"}, {"name": "新阶段"}]}"""
+    changes, reordered = archive.save_stages(body.get("stages"))
+    if changes or reordered:
+        auth.log(user, "project_stages", detail=dict(changes, order=[s["name"] for s in archive.stages()]))
+    return archive.stages()
+
+
+@app.get("/api/projects/{pid}/archive")
+def project_archive(pid: int, user=Depends(projects_user)):
+    p = _project(pid)
+    files = archive.files_for(pid)
+    count = {}
+    for f in files:
+        count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
+    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
+
+
+@app.post("/api/projects/{pid}/stages/{sid}/files")
+async def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...), user=Depends(archive_user)):
+    p = _project(pid)
+    s = archive.stage(sid)
+    out = []
+    for f in files:
+        rec = archive.add_file(pid, sid, f.filename, await f.read(), _name(user))
+        auth.log(user, "project_file_add", detail={"project": p["name"], "stage": s["name"], "file": rec["file_name"]})
+        out.append(rec)
+    return out
+
+
+@app.get("/api/project-files/{fid}")
+def get_project_file(fid: int, download: int = 0, user=Depends(projects_user)):
+    f = archive.get_file(fid)
+    path = archive.file_dir() / f["stored_name"]
+    if not path.exists():
+        raise HTTPException(404, "File not found")
+    media = archive.media_type(f["stored_name"])
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if download:
+        auth.log(user, "project_file_download", detail={"project": _project(f["project_id"])["name"], "file": f["file_name"]})
+    if download or media not in archive.INLINE_TYPES:
+        return FileResponse(path, media_type=media or "application/octet-stream", filename=f["file_name"], headers=headers)
+    headers["Content-Disposition"] = "inline; filename*=UTF-8''file" + path.suffix
+    return FileResponse(path, media_type=media, headers=headers)
+
+
+@app.delete("/api/project-files/{fid}")
+def delete_project_file(fid: int, user=Depends(archive_user)):
+    f = archive.get_file(fid)
+    p = _project(f["project_id"])
+    s = archive.stage(f["stage_id"])
+    archive.delete_file(fid)
+    auth.log(user, "project_file_delete", detail={"project": p["name"], "stage": s["name"], "file": f["file_name"]})
+    return {"ok": True}
 
 
 @app.put("/api/contracts/{cid}/project")

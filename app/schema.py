@@ -360,8 +360,31 @@ def step_dept_modules(c):
         c.execute("ALTER TABLE departments ADD COLUMN modules_off TEXT")   # JSON list of module keys, NULL = none
 
 
+# ---------------------------------------------------------------- step 9
+# Project archive by stage: one stage list for all projects (administrators maintain it), and archived files per
+# project and stage. Contracts are not involved.
+def step_project_stages(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS project_stages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        sort INTEGER NOT NULL DEFAULT 0)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS project_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        stage_id INTEGER NOT NULL REFERENCES project_stages(id),
+        file_name TEXT NOT NULL,
+        stored_name TEXT NOT NULL,
+        size INTEGER,
+        uploaded_by TEXT,
+        uploaded_at TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id, stage_id)")
+    if not c.execute("SELECT 1 FROM project_stages").fetchone():
+        for i, name in enumerate(["立项", "询价采购", "上会审批", "合同签订", "项目实施", "验收", "结算"]):
+            c.execute("INSERT INTO project_stages (name, sort) VALUES (?,?)", (name, i))
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security, step_dept_modules]
+              step_security, step_dept_modules, step_project_stages]
 LATEST = len(MIGRATIONS)
 
 

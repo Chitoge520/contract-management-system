@@ -428,3 +428,21 @@ mark { background: #FFE9A8; }
 .portal-link .el-icon { font-size: 14px; }
 .auth-page { position: relative; }
 .portal-link-auth { position: absolute; top: 18px; left: 18px; margin: 0; }
+
+/* project archive by stage */
+h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
+.stage-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.stage-chip { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 16px; cursor: pointer; font-variant-numeric: tabular-nums; transition: border-color .15s, background-color .15s; }
+.stage-chip:hover { border-color: var(--sea); }
+.stage-chip.on { border-color: var(--sea); background: #E8F4F3; color: var(--sea); }
+.stage-chip:focus-visible { outline: 2px solid var(--sea); outline-offset: 2px; }
+.archive-upload { padding: 14px 14px 4px; }
+.archive-upload .el-upload-dragger { padding: 14px 16px; }
+.archive-upload .el-icon--upload { font-size: 34px; margin-bottom: 4px; line-height: 1; }
+.archive-upload .el-upload__tip { margin-top: 6px; }
+.row-acts { display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; }
+.row-acts .act-link { color: var(--sea); text-decoration: none; font-size: 12px; }
+.row-acts .act-link:hover { text-decoration: underline; }
+.stage-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.stage-row .num { width: 18px; text-align: right; flex-shrink: 0; }
