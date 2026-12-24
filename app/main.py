@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import access, agent, auth, captcha, db, llm, payments, pipeline, security
+from . import access, agent, archive, auth, captcha, db, llm, payments, pipeline, security
 from .auth import current_user, require
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -31,7 +31,9 @@ MAX_JSON_BYTES = 5 * 1024 * 1024          # any JSON request
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # one upload request (several files); nginx client_max_body_size matches
 MAX_FILE_BYTES = 50 * 1024 * 1024         # one contract file
 # endpoints that receive files; every other request that changes data must be JSON
-MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$")
+ARCHIVE_UPLOAD = re.compile(r"^/api/projects/\d+/stages/\d+/files$")
+MAX_ARCHIVE_BYTES = archive.MAX_FILE_BYTES + 5 * 1024 * 1024   # one archive file per request, plus form overhead
+MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$|^/api/projects/\d+/stages/\d+/files$")
 
 
 @app.middleware("http")
@@ -51,7 +53,15 @@ async def _request_guard(request: Request, call_next):
                 length = int(request.headers.get("content-length") or 0)
             except ValueError:
                 return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
-            if length > (MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
+            big = multipart and ARCHIVE_UPLOAD.match(path)
+            if big:   # the body is received before the endpoint's own permission check: check here first
+                try:
+                    archive_user(projects_user(current_user(request)))
+                except HTTPException as e:
+                    async for _ in request.stream():   # read and discard, otherwise nginx reports 502 instead
+                        pass
+                    return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+            if length > (MAX_ARCHIVE_BYTES if big else MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
                 return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)
         response = await call_next(request)
         if path.startswith("/static/") and "cache-control" not in response.headers:
@@ -74,6 +84,11 @@ def _has(user, perm):
 def _startup():
     security.load_key()   # create the secret key on first start; refuse to start if it is invalid
     db.init()      # creates or upgrades the database (schema.py)
+    # uploads in progress and backup downloads are buffered on disk, not in the container's small /tmp (memory)
+    tmp = db.DATA_DIR / "tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(tmp)
     auth.init()    # built-in roles
     pipeline.start()
 
@@ -678,7 +693,7 @@ def _hits(cid, data, words):
 YEAR_SQL = "substr(coalesce(contracts.signing_date, contracts.effective_date, contracts.start_date, contracts.uploaded_at),1,4)"
 
 
-def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project=""):
+def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project="", signing=""):
     """WHERE clause (and args) for the contract list and the Excel export, limited to what the user may see."""
     cond, args = access.visible_sql(user, "contracts")
     sql = cond
@@ -707,6 +722,9 @@ def _contract_filter(user, q="", type="", party="", status="", lifecycle="", yea
     if lifecycle:
         sql += " AND lifecycle_status=?"
         args.append(lifecycle)
+    if signing:
+        sql += " AND signing_kind=?"
+        args.append(signing)
     if year:
         sql += f" AND {YEAR_SQL}=?"
         args.append(str(year))
@@ -728,11 +746,11 @@ CONTRACT_ORDER = f" ORDER BY {YEAR_SQL} DESC, contracts.id DESC"
 
 @app.get("/api/contracts")
 def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "", year: str = "",
-                   dept: str = "", project: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
+                   dept: str = "", project: str = "", signing: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
     """Newest year first. With page_size the answer is one page: {"total", "page", "page_size", "rows"};
     without it, the whole list (used by the AI assistant's contract picker)."""
     can_projects, can_payments = _has(user, "module.projects"), _has(user, "module.payments")
-    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "")
+    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing)
     sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {PROJECT_NAME_SQL} FROM contracts WHERE {where}{CONTRACT_ORDER}"
     total = None
     if page_size > 0:
@@ -826,6 +844,7 @@ def update_contract(cid: int, body: dict = Body(...), user=Depends(require("cont
             raise HTTPException(400, "Invalid data")
         _require_idle(row)  # notes and contract status may still be changed while the AI is working
         old = json.loads(row["data_json"]) if row.get("data_json") else {}
+        db.clean_signing(body["data"])
         changes = auth.diff(old, body["data"])
         if changes:
             db.save_data(cid, body["data"])
@@ -940,6 +959,40 @@ def _project_body(body, current=None):
     return name, (code.strip()[:50] or None) if code else None, (note.strip()[:500] or None) if note else None
 
 
+def _project_budget(body, current=None):
+    """(amount, currency) from the request; (None, None) = no budget. Fields left out keep their value."""
+    cur = current or {}
+    amount = body["budget"] if "budget" in body else cur.get("budget")
+    currency = body["budget_currency"] if "budget_currency" in body else cur.get("budget_currency")
+    if amount in (None, ""):
+        return None, None
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "预算金额必须是数字 / The budget must be a number")
+    if not 0 < amount <= 1e12:   # also refuses NaN
+        raise HTTPException(400, "预算金额必须大于 0 / The budget must be greater than 0")
+    currency = str(currency or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise HTTPException(400, "请选择预算币种 / Choose the budget currency")
+    return amount, currency
+
+
+def _project_spent(user):
+    """{project_id: [{"currency", "total"}]}: complete payment records of the contracts this user may see.
+    None without the payments module. Currencies are never added together."""
+    if not _has(user, "module.payments"):
+        return None
+    cond, args = access.visible_sql(user, "contracts")
+    out = {}
+    for r in db.q(f"SELECT contracts.project_id, upper(p.currency) currency, sum(p.paid_amount) total FROM payments p "
+                  f"JOIN contracts ON contracts.id=p.contract_id WHERE contracts.project_id IS NOT NULL "
+                  f"AND {payments.paid_sql('p')} AND {cond} GROUP BY contracts.project_id, upper(p.currency) "
+                  f"ORDER BY upper(p.currency)", args):
+        out.setdefault(r["project_id"], []).append({"currency": r["currency"], "total": round(r["total"], 2)})
+    return out
+
+
 def _project(pid):
     p = db.q("SELECT * FROM projects WHERE id=?", (pid,), one=True)
     if not p:
@@ -964,10 +1017,13 @@ def list_projects(user=Depends(projects_user)):
                   f"AND total_amount IS NOT NULL AND {cond} GROUP BY project_id, currency ORDER BY currency", args):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
+    archived = archive.counts()
+    spent = _project_spent(user)
     for p in db.q("SELECT * FROM projects ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
         out.append(dict(p, contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
-                        overdue=s.get("overdue", 0), values=values.get(p["id"], [])))
+                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
+                        spent=None if spent is None else spent.get(p["id"], [])))
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"]
     return {"projects": out, "without_project": none}
 
@@ -975,9 +1031,10 @@ def list_projects(user=Depends(projects_user)):
 @app.post("/api/projects")
 def add_project(body: dict = Body(...), user=Depends(require("project.manage"))):
     name, code, note = _project_body(body)
-    pid = db.ex("INSERT INTO projects (name, code, note, created_at, created_by) VALUES (?,?,?,?,?)",
-                (name, code, note, db.now(), _name(user)))
-    auth.log(user, "project_create", detail={"name": name, "code": code})
+    budget, cur = _project_budget(body)
+    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, created_at, created_by) VALUES (?,?,?,?,?,?,?)",
+                (name, code, note, budget, cur, db.now(), _name(user)))
+    auth.log(user, "project_create", detail=dict({"name": name, "code": code}, **({"budget": budget, "currency": cur} if budget else {})))
     return _project(pid)
 
 
@@ -985,8 +1042,11 @@ def add_project(body: dict = Body(...), user=Depends(require("project.manage")))
 def update_project(pid: int, body: dict = Body(...), user=Depends(require("project.manage"))):
     p = _project(pid)
     name, code, note = _project_body(body, p)
-    db.ex("UPDATE projects SET name=?, code=?, note=? WHERE id=?", (name, code, note, pid))
-    changes = {k: [p[k], v] for k, v in (("name", name), ("code", code), ("note", note)) if (p[k] or None) != v}
+    budget, cur = _project_budget(body, p)
+    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=? WHERE id=?",
+          (name, code, note, budget, cur, pid))
+    changes = {k: [p[k], v] for k, v in (
+        ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur)) if (p[k] or None) != v}
     if changes:
         auth.log(user, "project_update", detail={"name": name, "changes": changes})
     return _project(pid)
@@ -995,10 +1055,86 @@ def update_project(pid: int, body: dict = Body(...), user=Depends(require("proje
 @app.delete("/api/projects/{pid}")
 def delete_project(pid: int, user=Depends(require("project.manage"))):
     p = _project(pid)
+    nf = db.q("SELECT count(*) n FROM project_files WHERE project_id=?", (pid,), one=True)["n"]
+    if nf:
+        raise HTTPException(400, f"该项目的阶段归档中还有 {nf} 个文件，请先删除后再删除项目 / "
+                                 f"The project still has {nf} archived files; delete them first")
     n = db.q("SELECT count(*) n FROM contracts WHERE project_id=?", (pid,), one=True)["n"]
     db.ex("DELETE FROM projects WHERE id=?", (pid,))  # its contracts stay, without a project
     auth.log(user, "project_delete", detail={"name": p["name"], "contracts": n})
     return {"ok": True, "contracts": n}
+
+
+# ---------------- project archive by stage ----------------
+def archive_user(user=Depends(projects_user)):
+    """Upload and delete archived files: the projects module plus project management."""
+    if not _has(user, "project.manage"):
+        raise HTTPException(403, "没有权限，请联系管理员 / Permission denied")
+    return user
+
+
+@app.get("/api/project-stages")
+def list_stages(user=Depends(projects_user)):
+    return archive.stages()
+
+
+@app.put("/api/project-stages")
+def save_stages(body: dict = Body(...), user=Depends(admin)):
+    """Administrators: the whole stage list in order, {"stages": [{"id": 1, "name": "立项"}, {"name": "新阶段"}]}"""
+    changes, reordered = archive.save_stages(body.get("stages"))
+    if changes or reordered:
+        auth.log(user, "project_stages", detail=dict(changes, order=[s["name"] for s in archive.stages()]))
+    return archive.stages()
+
+
+@app.get("/api/projects/{pid}/archive")
+def project_archive(pid: int, user=Depends(projects_user)):
+    p = _project(pid)
+    files = archive.files_for(pid)
+    count = {}
+    for f in files:
+        count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
+    spent = _project_spent(user)
+    p = dict(p, spent=None if spent is None else spent.get(pid, []))
+    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
+
+
+@app.post("/api/projects/{pid}/stages/{sid}/files")
+def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...), user=Depends(archive_user)):
+    p = _project(pid)
+    s = archive.stage(sid)
+    out = []
+    for f in files:
+        rec = archive.add_file(pid, sid, f.filename, f.file, _name(user))
+        auth.log(user, "project_file_add", detail={"project": p["name"], "stage": s["name"], "file": rec["file_name"]})
+        out.append(rec)
+    return out
+
+
+@app.get("/api/project-files/{fid}")
+def get_project_file(fid: int, download: int = 0, user=Depends(projects_user)):
+    f = archive.get_file(fid)
+    path = archive.file_dir() / f["stored_name"]
+    if not path.exists():
+        raise HTTPException(404, "File not found")
+    media = archive.media_type(f["stored_name"])
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if download:
+        auth.log(user, "project_file_download", detail={"project": _project(f["project_id"])["name"], "file": f["file_name"]})
+    if download or media not in archive.INLINE_TYPES:
+        return FileResponse(path, media_type=media or "application/octet-stream", filename=f["file_name"], headers=headers)
+    headers["Content-Disposition"] = "inline; filename*=UTF-8''file" + path.suffix
+    return FileResponse(path, media_type=media, headers=headers)
+
+
+@app.delete("/api/project-files/{fid}")
+def delete_project_file(fid: int, user=Depends(archive_user)):
+    f = archive.get_file(fid)
+    p = _project(f["project_id"])
+    s = archive.stage(f["stage_id"])
+    archive.delete_file(fid)
+    auth.log(user, "project_file_delete", detail={"project": p["name"], "stage": s["name"], "file": f["file_name"]})
+    return {"ok": True}
 
 
 @app.put("/api/contracts/{cid}/project")
@@ -1207,7 +1343,7 @@ def _xlsx_safe(v):
 
 @app.get("/api/export.xlsx")
 def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "",
-                year: str = "", dept: str = "", project: str = "", user=Depends(require("contract.export"))):
+                year: str = "", dept: str = "", project: str = "", signing: str = "", user=Depends(require("contract.export"))):
     """Export the given ids, or else every contract matching the list filters (all pages, not just the one shown)."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -1218,7 +1354,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
         rows = [db.q("SELECT * FROM contracts WHERE id=?", (i,), one=True) for i in id_list]
         rows = [r for r in rows if r]
     else:
-        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project)
+        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
     names = {p["id"]: p["name"] for p in db.q("SELECT id, name FROM projects")} if _has(user, "module.projects") else {}
     auth.log(user, "export", detail={"contracts": len(rows)})
@@ -1242,17 +1378,18 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     data = []
     for r in rows:
         d = json.loads(r["data_json"]) if r.get("data_json") else {}
-        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"], r["party_a"], r["party_b"],
+        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
+                     {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]), r["renewal_no"], r["party_a"], r["party_b"],
                      r["signing_date"], r["effective_date"], r["start_date"], r["end_date"],
                      (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
                      (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
                      r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
                      d.get("summary_zh"), r["file_name"]])
-    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
-               "生效日期 Effective", "开始 Start", "结束 End", "期限 Term", "币种 Currency", "总金额 Total",
+    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
+               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "期限 Term", "币种 Currency", "总金额 Total",
                "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
                "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
+          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
 
     ws2 = wb.create_sheet("明细 Line items")
     data = []

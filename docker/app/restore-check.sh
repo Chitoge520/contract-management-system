@@ -20,7 +20,7 @@ cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 echo "备份文件：$FILE"
-tar -xzf "$FILE" -C "$TMP"
+python3 "$DIR/backup_files.py" restore "$FILE" "$DEST/files" "$TMP/data" --link   # every uploaded file is verified
 [ -f "$TMP/data/secret.key" ] || { echo "[ERROR] 备份中缺少密钥文件 secret.key"; exit 1; }
 
 python3 - "$TMP/data/contracts.db" <<'PY'
@@ -28,6 +28,13 @@ import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "integrity_check failed"
 n = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("users", "contracts", "audit_log")}
+import os
+root = os.path.join(os.path.dirname(sys.argv[1]), "files")
+want = [("contracts", ""), ("payment_files", "payments"), ("project_files", "projects")]
+have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+lost = [f for t, d in want if t in have for (f,) in c.execute(f"SELECT stored_name FROM {t}") if not os.path.isfile(os.path.join(root, d, f))]
+assert not lost, "files missing in backup: %s" % lost[:5]
+print("数据库中登记的文件全部存在")
 print("数据库完整；用户 %(users)d，合同 %(contracts)d，审计记录 %(audit_log)d" % n)
 assert n["users"] > 0, "no users in backup"
 PY
