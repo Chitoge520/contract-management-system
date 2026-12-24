@@ -1128,8 +1128,16 @@ const ProjectArchiveView = {
     const shown = computed(() => files.value.filter(f => f.stage_id === cur.value));
     const curName = computed(() => (stages.value.find(s => s.id === cur.value) || {}).name || '');
     function count(sid) { return files.value.filter(f => f.stage_id === sid).length; }
-    function onUploaded(res) { files.value.push(...res); }
-    function onUploadError(err) {
+    const ups = ref([]);   // uploads in progress: { uid, name, pct }
+    function beforeUpload(f) {
+      if (f.size > 500 * 1024 * 1024) { ElMessage.error(t('archiveTooBig', { n: f.name })); return false; }
+      ups.value.push({ uid: f.uid, name: f.name, pct: 0 });
+    }
+    function onProgress(ev, f) { const u = ups.value.find(x => x.uid === f.uid); if (u) u.pct = Math.floor(ev.percent || 0); }
+    function endUpload(f) { ups.value = ups.value.filter(x => x.uid !== f.uid); }
+    function onUploaded(res, f) { endUpload(f); files.value.push(...res); }
+    function onUploadError(err, f) {
+      endUpload(f);
       let msg = String(err && err.message || err);
       try { msg = JSON.parse(msg).detail || msg; } catch (e) {}
       ElMessage.error(msg);
@@ -1139,7 +1147,7 @@ const ProjectArchiveView = {
       try { await api('/api/project-files/' + f.id, { method: 'DELETE' }); files.value = files.value.filter(x => x.id !== f.id); ElMessage.success(t('deleted')); }
       catch (e) { ElMessage.error(e.message); }
     }
-    return { p, stages, files, loading, cur, shown, curName, count, onUploaded, onUploadError, remove, fileSize, go };
+    return { p, stages, files, loading, cur, shown, curName, count, ups, beforeUpload, onProgress, onUploaded, onUploadError, remove, fileSize, go };
   },
   template: `
   <div v-loading="loading">
@@ -1157,11 +1165,14 @@ const ProjectArchiveView = {
       <div v-if="can('project.manage') && cur" class="archive-upload">
         <el-upload drag multiple :action="'/api/projects/' + id + '/stages/' + cur + '/files'" name="files" :show-file-list="false"
           accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.msg,.eml"
-          :on-success="onUploaded" :on-error="onUploadError">
+          :before-upload="beforeUpload" :on-progress="onProgress" :on-success="onUploaded" :on-error="onUploadError">
           <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
           <div class="el-upload__text">{{ t('archiveUploadHint', { s: curName }) }}</div>
           <template #tip><div class="el-upload__tip">{{ t('archiveUploadTip') }}</div></template>
         </el-upload>
+        <div v-for="u in ups" :key="u.uid" class="up-row"><span class="up-name">{{ u.name }}</span>
+          <el-progress :percentage="u.pct" :stroke-width="6" :show-text="false" />
+          <span class="muted small num">{{ u.pct < 100 ? u.pct + '%' : t('archiveProcessing') }}</span></div>
       </div>
       <el-table v-if="shown.length" :data="shown" style="width:100%">
         <el-table-column :label="t('arcFile')" min-width="240">

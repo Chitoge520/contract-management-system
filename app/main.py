@@ -31,6 +31,8 @@ MAX_JSON_BYTES = 5 * 1024 * 1024          # any JSON request
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # one upload request (several files); nginx client_max_body_size matches
 MAX_FILE_BYTES = 50 * 1024 * 1024         # one contract file
 # endpoints that receive files; every other request that changes data must be JSON
+ARCHIVE_UPLOAD = re.compile(r"^/api/projects/\d+/stages/\d+/files$")
+MAX_ARCHIVE_BYTES = archive.MAX_FILE_BYTES + 5 * 1024 * 1024   # one archive file per request, plus form overhead
 MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$|^/api/projects/\d+/stages/\d+/files$")
 
 
@@ -51,7 +53,13 @@ async def _request_guard(request: Request, call_next):
                 length = int(request.headers.get("content-length") or 0)
             except ValueError:
                 return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
-            if length > (MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
+            big = multipart and ARCHIVE_UPLOAD.match(path)
+            if big:   # the body is received before the endpoint's own permission check: check here first
+                try:
+                    archive_user(projects_user(current_user(request)))
+                except HTTPException as e:
+                    return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+            if length > (MAX_ARCHIVE_BYTES if big else MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
                 return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)
         response = await call_next(request)
         if path.startswith("/static/") and "cache-control" not in response.headers:
@@ -74,6 +82,11 @@ def _has(user, perm):
 def _startup():
     security.load_key()   # create the secret key on first start; refuse to start if it is invalid
     db.init()      # creates or upgrades the database (schema.py)
+    # uploads in progress and backup downloads are buffered on disk, not in the container's small /tmp (memory)
+    tmp = db.DATA_DIR / "tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(tmp)
     auth.init()    # built-in roles
     pipeline.start()
 
@@ -1039,12 +1052,12 @@ def project_archive(pid: int, user=Depends(projects_user)):
 
 
 @app.post("/api/projects/{pid}/stages/{sid}/files")
-async def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...), user=Depends(archive_user)):
+def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...), user=Depends(archive_user)):
     p = _project(pid)
     s = archive.stage(sid)
     out = []
     for f in files:
-        rec = archive.add_file(pid, sid, f.filename, await f.read(), _name(user))
+        rec = archive.add_file(pid, sid, f.filename, f.file, _name(user))
         auth.log(user, "project_file_add", detail={"project": p["name"], "stage": s["name"], "file": rec["file_name"]})
         out.append(rec)
     return out

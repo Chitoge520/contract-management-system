@@ -32,7 +32,7 @@ mkdir -p "$TMP/data" "$TMP/config/gateway"
 
 # everything in data/ except the live database files, then a consistent snapshot of the database
 (cd "$DIR" && tar -cf - --exclude='data/contracts.db' --exclude='data/contracts.db-wal' \
-   --exclude='data/contracts.db-shm' --exclude='data/backups' data) | tar -xf - -C "$TMP" || fail "复制数据目录失败"
+   --exclude='data/contracts.db-shm' --exclude='data/backups' --exclude='data/tmp' data) | tar -xf - -C "$TMP" || fail "复制数据目录失败"
 if [ -f "$DIR/data/contracts.db" ]; then
   python3 - "$DIR/data/contracts.db" "$TMP/data/contracts.db" <<'PY' || fail "数据库备份失败"
 import sqlite3, sys

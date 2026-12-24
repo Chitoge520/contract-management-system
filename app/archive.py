@@ -3,6 +3,7 @@
 The stages are one list for all projects, maintained by administrators. These files are plain archive copies:
 they are not read by the AI and do not touch contracts, which keep their own upload and review."""
 import secrets
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +12,9 @@ from fastapi import HTTPException
 from . import db
 
 DIR_NAME = "projects"                          # inside data/files
-MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 500 * 1024 * 1024             # one file; nginx has the matching limit for this address
+MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024        # uploads stop before the server's disk is full
+CHUNK = 1024 * 1024
 MAX_STAGES = 30
 # extension -> media type for inline viewing (None = always downloaded)
 TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -97,19 +100,31 @@ def counts():
     return {r["project_id"]: r["n"] for r in db.q("SELECT project_id, count(*) n FROM project_files GROUP BY project_id")}
 
 
-def add_file(pid, sid, file_name, content, user_name):
+def add_file(pid, sid, file_name, source, user_name):
+    """source: open binary file. Copied to the archive in chunks, so a large file never sits in memory."""
     ext = Path(file_name or "").suffix.lower()
     if ext not in TYPES:
         raise HTTPException(400, "不支持的文件类型。可上传 PDF、图片、Word、Excel、PowerPoint、文本、压缩包或邮件文件 / "
                                  "File type not allowed. Allowed: PDF, images, Word, Excel, PowerPoint, text, archives, e-mail")
-    if not content:
-        raise HTTPException(400, "文件是空的 / Empty file")
-    if len(content) > MAX_FILE_BYTES:
-        raise HTTPException(400, "单个文件不能超过 50 MB / File larger than 50 MB")
+    if shutil.disk_usage(file_dir()).free < MIN_FREE_BYTES + MAX_FILE_BYTES:
+        raise HTTPException(507, "服务器磁盘空间不足，请联系管理员 / The server is low on disk space, contact the administrator")
     stored = f"{datetime.now():%Y%m%d%H%M%S}_{secrets.token_hex(8)}{ext}"
-    (file_dir() / stored).write_bytes(content)
-    fid = db.ex("INSERT INTO project_files (project_id, stage_id, file_name, stored_name, size, uploaded_by, uploaded_at) "
-                "VALUES (?,?,?,?,?,?,?)", (pid, sid, Path(file_name).name[:200], stored, len(content), user_name, db.now()))
+    path = file_dir() / stored
+    size = 0
+    try:
+        with open(path, "wb") as out:
+            while chunk := source.read(CHUNK):
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    raise HTTPException(400, "单个文件不能超过 500 MB / File larger than 500 MB")
+                out.write(chunk)
+        if not size:
+            raise HTTPException(400, "文件是空的 / Empty file")
+        fid = db.ex("INSERT INTO project_files (project_id, stage_id, file_name, stored_name, size, uploaded_by, uploaded_at) "
+                    "VALUES (?,?,?,?,?,?,?)", (pid, sid, Path(file_name).name[:200], stored, size, user_name, db.now()))
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return db.q(f"SELECT {FILE_COLS} FROM project_files WHERE id=?", (fid,), one=True)
 
 
