@@ -448,3 +448,9 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .stage-row .num { width: 18px; text-align: right; flex-shrink: 0; }
 .up-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 240px) 64px; align-items: center; gap: 12px; padding: 6px 2px; }
 .up-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* project budget */
+.budget { width: 100%; line-height: 1.5; }
+.budget-bar { display: flex; align-items: center; gap: 8px; }
+.budget-bar .el-progress { flex: 1; min-width: 40px; }
+.budget-card .budget { max-width: 460px; }
+.budget-form { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; width: 100%; }

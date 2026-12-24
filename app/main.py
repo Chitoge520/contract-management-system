@@ -955,6 +955,40 @@ def _project_body(body, current=None):
     return name, (code.strip()[:50] or None) if code else None, (note.strip()[:500] or None) if note else None
 
 
+def _project_budget(body, current=None):
+    """(amount, currency) from the request; (None, None) = no budget. Fields left out keep their value."""
+    cur = current or {}
+    amount = body["budget"] if "budget" in body else cur.get("budget")
+    currency = body["budget_currency"] if "budget_currency" in body else cur.get("budget_currency")
+    if amount in (None, ""):
+        return None, None
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "预算金额必须是数字 / The budget must be a number")
+    if not 0 < amount <= 1e12:   # also refuses NaN
+        raise HTTPException(400, "预算金额必须大于 0 / The budget must be greater than 0")
+    currency = str(currency or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise HTTPException(400, "请选择预算币种 / Choose the budget currency")
+    return amount, currency
+
+
+def _project_spent(user):
+    """{project_id: [{"currency", "total"}]}: complete payment records of the contracts this user may see.
+    None without the payments module. Currencies are never added together."""
+    if not _has(user, "module.payments"):
+        return None
+    cond, args = access.visible_sql(user, "contracts")
+    out = {}
+    for r in db.q(f"SELECT contracts.project_id, upper(p.currency) currency, sum(p.paid_amount) total FROM payments p "
+                  f"JOIN contracts ON contracts.id=p.contract_id WHERE contracts.project_id IS NOT NULL "
+                  f"AND {payments.paid_sql('p')} AND {cond} GROUP BY contracts.project_id, upper(p.currency) "
+                  f"ORDER BY upper(p.currency)", args):
+        out.setdefault(r["project_id"], []).append({"currency": r["currency"], "total": round(r["total"], 2)})
+    return out
+
+
 def _project(pid):
     p = db.q("SELECT * FROM projects WHERE id=?", (pid,), one=True)
     if not p:
@@ -980,10 +1014,12 @@ def list_projects(user=Depends(projects_user)):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
     archived = archive.counts()
+    spent = _project_spent(user)
     for p in db.q("SELECT * FROM projects ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
         out.append(dict(p, contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
-                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0)))
+                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
+                        spent=None if spent is None else spent.get(p["id"], [])))
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"]
     return {"projects": out, "without_project": none}
 
@@ -991,9 +1027,10 @@ def list_projects(user=Depends(projects_user)):
 @app.post("/api/projects")
 def add_project(body: dict = Body(...), user=Depends(require("project.manage"))):
     name, code, note = _project_body(body)
-    pid = db.ex("INSERT INTO projects (name, code, note, created_at, created_by) VALUES (?,?,?,?,?)",
-                (name, code, note, db.now(), _name(user)))
-    auth.log(user, "project_create", detail={"name": name, "code": code})
+    budget, cur = _project_budget(body)
+    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, created_at, created_by) VALUES (?,?,?,?,?,?,?)",
+                (name, code, note, budget, cur, db.now(), _name(user)))
+    auth.log(user, "project_create", detail=dict({"name": name, "code": code}, **({"budget": budget, "currency": cur} if budget else {})))
     return _project(pid)
 
 
@@ -1001,8 +1038,11 @@ def add_project(body: dict = Body(...), user=Depends(require("project.manage")))
 def update_project(pid: int, body: dict = Body(...), user=Depends(require("project.manage"))):
     p = _project(pid)
     name, code, note = _project_body(body, p)
-    db.ex("UPDATE projects SET name=?, code=?, note=? WHERE id=?", (name, code, note, pid))
-    changes = {k: [p[k], v] for k, v in (("name", name), ("code", code), ("note", note)) if (p[k] or None) != v}
+    budget, cur = _project_budget(body, p)
+    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=? WHERE id=?",
+          (name, code, note, budget, cur, pid))
+    changes = {k: [p[k], v] for k, v in (
+        ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur)) if (p[k] or None) != v}
     if changes:
         auth.log(user, "project_update", detail={"name": name, "changes": changes})
     return _project(pid)
@@ -1050,6 +1090,8 @@ def project_archive(pid: int, user=Depends(projects_user)):
     count = {}
     for f in files:
         count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
+    spent = _project_spent(user)
+    p = dict(p, spent=None if spent is None else spent.get(pid, []))
     return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
 
 

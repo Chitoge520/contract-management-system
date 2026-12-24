@@ -383,8 +383,18 @@ def step_project_stages(c):
             c.execute("INSERT INTO project_stages (name, sort) VALUES (?,?)", (name, i))
 
 
+# ---------------------------------------------------------------- step 10
+# Project budget, compared with the amounts paid in the same currency.
+def step_project_budget(c):
+    cols = _columns(c, "projects")
+    if "budget" not in cols:
+        c.execute("ALTER TABLE projects ADD COLUMN budget REAL")            # NULL = no budget
+    if "budget_currency" not in cols:
+        c.execute("ALTER TABLE projects ADD COLUMN budget_currency TEXT")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security, step_dept_modules, step_project_stages]
+              step_security, step_dept_modules, step_project_stages, step_project_budget]
 LATEST = len(MIGRATIONS)
 
 

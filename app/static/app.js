@@ -189,7 +189,7 @@ const AuditDetail = {
       if (r.action === 'dept_modules') return d.name + ': ' + ((d.off || []).length ? t('modulesDeptOff', { m: d.off.map(k => t('mod_' + k)).join('、') }) : t('modulesAllOn'));
       if (r.action === 'modules') return (d.off || []).length ? t('modulesNowOff', { m: d.off.map(k => t('mod_' + k)).join('、') }) : t('modulesAllOn');
       if (r.action === 'project') return (d.old || t('noProject')) + ' → ' + (d.new || t('noProject'));
-      if (r.action === 'project_create') return d.name + (d.code ? ' · ' + d.code : '');
+      if (r.action === 'project_create') return d.name + (d.code ? ' · ' + d.code : '') + (d.budget ? ' · ' + t('budget') + ' ' + fmt(d.budget, d.currency) : '');
       if (r.action === 'project_delete') return d.name + (d.contracts ? ' · ' + t('projectDeletedContracts', { n: d.contracts }) : '');
       if (r.action === 'project_update') return d.name + ': ' + Object.keys(d.changes || {}).map(k => t('pj_' + k)).join(', ');
       if (r.action === 'payment_file_add' || r.action === 'payment_file_delete') return d.payment + ' · ' + d.file;
@@ -1000,11 +1000,34 @@ const PaymentsView = {
 };
 
 // ---------- projects ----------
+// budget execution: paid amounts in the budget's currency against the budget; other currencies are listed, never converted
+const BudgetBar = {
+  mixins: [mixin], props: ['p'],
+  setup(props) {
+    const spent = computed(() => { const x = (props.p.spent || []).find(s => s.currency === props.p.budget_currency); return x ? x.total : 0; });
+    const others = computed(() => (props.p.spent || []).filter(s => s.currency !== props.p.budget_currency));
+    const pct = computed(() => props.p.budget ? 100 * spent.value / props.p.budget : 0);
+    const pctText = computed(() => (pct.value > 0 && pct.value < 0.1 ? '<0.1' : String(Math.floor(pct.value * 10) / 10)) + '%');
+    const over = computed(() => Math.round((spent.value - props.p.budget) * 100) / 100);
+    return { spent, others, pct, pctText, over, fmt };
+  },
+  template: `
+  <div v-if="p.budget" class="budget">
+    <template v-if="p.spent">
+      <div class="num">{{ fmt(spent, p.budget_currency) }} <span class="muted">/&nbsp;{{ fmt(p.budget) }}</span></div>
+      <div class="budget-bar"><el-progress :percentage="Math.min(100, pct)" :show-text="false" :stroke-width="6" :status="over > 0 ? 'exception' : ''" :aria-label="t('budgetExec') + ' ' + pctText" /><span class="num" :class="{ danger: over > 0 }">{{ pctText }}</span></div>
+      <div class="small" :class="over > 0 ? 'danger' : 'muted'">{{ over > 0 ? t('budgetOver', { v: fmt(over, p.budget_currency) }) : t('budgetLeft', { v: fmt(-over, p.budget_currency) }) }}</div>
+      <div v-if="others.length" class="small warn">{{ t('budgetOther', { v: others.map(o => fmt(o.total, o.currency)).join(' + ') }) }}</div>
+    </template>
+    <div v-else class="num">{{ fmt(p.budget, p.budget_currency) }}</div>
+  </div>
+  <span v-else class="muted">—</span>`,
+};
 const ProjectsView = {
-  mixins: [mixin],
+  mixins: [mixin], components: { BudgetBar, FieldInput },
   setup() {
     const rows = ref([]); const without = ref(0); const loading = ref(true); const q = ref('');
-    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '' });
+    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '' });
     async function load() {
       try { const r = await api('/api/projects'); rows.value = r.projects; without.value = r.without_project; }
       catch (e) { ElMessage.error(e.message); }
@@ -1015,13 +1038,15 @@ const ProjectsView = {
       const k = q.value.trim().toLowerCase();
       return k ? rows.value.filter(p => (p.name + ' ' + (p.code || '') + ' ' + (p.note || '')).toLowerCase().includes(k)) : rows.value;
     });
-    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '' }); dlg.value = true; }
-    function openEdit(p) { Object.assign(form, { id: p.id, name: p.name, code: p.code || '', note: p.note || '' }); dlg.value = true; }
+    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '', budget: null, budget_currency: '' }); dlg.value = true; }
+    function openEdit(p) { Object.assign(form, { id: p.id, name: p.name, code: p.code || '', note: p.note || '', budget: p.budget, budget_currency: p.budget_currency || '' }); dlg.value = true; }
     async function save() {
       if (!form.name.trim()) { ElMessage.error(t('projectNameNeeded')); return; }
+      const budget = num(form.budget);
+      if (budget !== null && !form.budget_currency) { ElMessage.error(t('budgetCurrencyNeeded')); return; }
       busy.value = true;
       try {
-        const body = { name: form.name, code: form.code, note: form.note };
+        const body = { name: form.name, code: form.code, note: form.note, budget, budget_currency: budget === null ? null : form.budget_currency };
         if (form.id) await api('/api/projects/' + form.id, { method: 'PUT', json: body });
         else await api('/api/projects', { method: 'POST', json: body });
         dlg.value = false; ElMessage.success(t('saved')); load();
@@ -1063,12 +1088,15 @@ const ProjectsView = {
       <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('list', null, { project: p.id })" row-class-name="click">
         <el-table-column :label="t('project')" min-width="200">
           <template #default="{ row }"><div class="t-title">{{ row.name }}</div>
-            <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div></template></el-table-column>
+            <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div>
+            <BudgetBar v-if="vw < 900 && row.budget" :p="row" class="mt-xs" /></template></el-table-column>
         <el-table-column :label="t('contractCount')" width="90" align="right" prop="contracts" />
-        <el-table-column v-if="vw >= 900" :label="t('projectValue')" width="180" align="right">
+        <el-table-column v-if="vw >= 900" :label="t('projectValue')" width="150" align="right">
           <template #default="{ row }"><div v-for="v in row.values" :key="v.currency" class="money"><span class="cur">{{ v.currency }}</span> <span class="amt">{{ fmt(v.total) }}</span></div>
             <span v-if="!row.values.length" class="muted">—</span></template></el-table-column>
-        <el-table-column v-if="can('module.payments')" :label="t('payProgress')" width="130">
+        <el-table-column v-if="vw >= 900" :label="can('module.payments') ? t('budgetExec') : t('budget')" width="230">
+          <template #default="{ row }"><BudgetBar :p="row" /></template></el-table-column>
+        <el-table-column v-if="can('module.payments')" :label="t('payProgress')" width="110">
           <template #default="{ row }"><template v-if="row.nodes">
             <div class="num" :class="{ danger: row.overdue }">{{ row.paid }} / {{ row.nodes }}</div>
             <el-progress :percentage="Math.round(100 * row.paid / row.nodes)" :show-text="false" :stroke-width="5" :status="row.paid === row.nodes ? 'success' : ''" />
@@ -1091,6 +1119,9 @@ const ProjectsView = {
       <el-form label-width="96px" label-position="left" @submit.prevent="save">
         <el-form-item :label="t('projectName')" required><el-input v-model="form.name" maxlength="100" /></el-form-item>
         <el-form-item :label="t('projectCode')"><el-input v-model="form.code" maxlength="50" :placeholder="t('optional')" /></el-form-item>
+        <el-form-item :label="t('budget')"><div class="budget-form"><FieldInput v-model="form.budget" kind="pos" :placeholder="t('optional')" />
+          <FieldInput v-model="form.budget_currency" kind="currency" /></div>
+          <div class="muted small">{{ t('budgetHelp') }}</div></el-form-item>
         <el-form-item :label="t('projectNote')"><el-input v-model="form.note" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" maxlength="500" :placeholder="t('optional')" /></el-form-item>
       </el-form>
       <template #footer><el-button @click="dlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="busy" @click="save">{{ t('save') }}</el-button></template>
@@ -1112,7 +1143,7 @@ const ProjectsView = {
 
 // ---------- project archive by stage ----------
 const ProjectArchiveView = {
-  mixins: [mixin], props: ['id'],
+  mixins: [mixin], components: { BudgetBar }, props: ['id'],
   setup(props) {
     const p = ref(null); const stages = ref([]); const files = ref([]); const loading = ref(true);
     const cur = ref(Number(store.route.query.stage) || null);
@@ -1156,6 +1187,7 @@ const ProjectArchiveView = {
         <h1>{{ p ? p.name : '' }}</h1><div class="sub" v-if="p && (p.code || p.note)">{{ [p.code, p.note].filter(Boolean).join(' · ') }}</div></div>
       <div class="actions"><el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
     </div>
+    <div v-if="p && p.budget" class="card budget-card"><h2>{{ p.spent ? t('budgetExec') : t('budget') }}</h2><BudgetBar :p="p" /></div>
     <h2 class="sec">{{ t('stageArchive') }}</h2>
     <div class="stage-chips" role="tablist">
       <button v-for="s in stages" :key="s.id" type="button" role="tab" class="stage-chip" :class="{ on: s.id === cur }" :aria-selected="s.id === cur" @click="cur = s.id">
