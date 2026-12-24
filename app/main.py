@@ -58,6 +58,8 @@ async def _request_guard(request: Request, call_next):
                 try:
                     archive_user(projects_user(current_user(request)))
                 except HTTPException as e:
+                    async for _ in request.stream():   # read and discard, otherwise nginx reports 502 instead
+                        pass
                     return JSONResponse({"detail": e.detail}, status_code=e.status_code)
             if length > (MAX_ARCHIVE_BYTES if big else MAX_UPLOAD_BYTES if multipart else MAX_JSON_BYTES):
                 return JSONResponse({"detail": "请求太大 / Request too large"}, status_code=413)

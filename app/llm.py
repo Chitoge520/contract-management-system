@@ -16,6 +16,8 @@ PROVIDERS = {
              "model": "qwen-plus"},
     "qwen_intl": {"label": "Qwen (International)", "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                   "model": "qwen-plus"},
+    "tokenhub": {"label": "腾讯云 TokenHub", "base_url": "https://tokenhub.tencentmaas.com/v1",
+                 "model": "deepseek-v4.1-flash-1214"},
     "custom": {"label": "自定义 OpenAI 兼容 / Custom", "base_url": "", "model": ""},
 }
 
@@ -225,7 +227,7 @@ def extract_contract(pages):
 
 
 def test_connection(cfg):
-    content = chat([{"role": "user", "content": 'Reply with JSON {"ok": true}'}], cfg, json_mode=True, max_tokens=20)
+    content = chat([{"role": "user", "content": 'Reply with JSON {"ok": true}'}], cfg, json_mode=True, max_tokens=1000)
     return content
 
 
