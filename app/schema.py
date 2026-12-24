@@ -393,8 +393,18 @@ def step_project_budget(c):
         c.execute("ALTER TABLE projects ADD COLUMN budget_currency TEXT")
 
 
+# ---------------------------------------------------------------- step 11
+# First signing or renewal, and which renewal it is.
+def step_signing_kind(c):
+    cols = _columns(c, "contracts")
+    if "signing_kind" not in cols:
+        c.execute("ALTER TABLE contracts ADD COLUMN signing_kind TEXT")     # new / renewal / NULL = not known
+    if "renewal_no" not in cols:
+        c.execute("ALTER TABLE contracts ADD COLUMN renewal_no INTEGER")    # 1 = first renewal
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security, step_dept_modules, step_project_stages, step_project_budget]
+              step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind]
 LATEST = len(MIGRATIONS)
 
 

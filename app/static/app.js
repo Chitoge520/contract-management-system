@@ -18,6 +18,7 @@ function t(k, vars) {
 }
 const TYPES = ['software', 'purchase', 'lease', 'service', 'other'];
 const STATUSES = ['queued', 'reading', 'extracting', 'review', 'confirmed', 'failed'];
+const SIGNINGS = ['new', 'renewal'];
 const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
@@ -130,7 +131,7 @@ function pathLabel(path) {
 }
 const FIELD_LABELS = { contract_no: 'contractNo', title: 'title', title_zh: 'title', party_a: 'partyA', party_b: 'partyB',
   signing_date: 'signingDate', effective_date: 'effectiveDate', start_date: 'startDate', end_date: 'endDate', term_text: 'termText',
-  governing_law: 'governingLaw', dispute_resolution: 'dispute', currency: 'currency', settlement_currency: 'settlement',
+  signing_kind: 'signingKind', renewal_no: 'renewalNo', governing_law: 'governingLaw', dispute_resolution: 'dispute', currency: 'currency', settlement_currency: 'settlement',
   total_amount: 'totalAmount', amount: 'amount', name: 'item', name_zh: 'itemZh', description: 'desc', category: 'category',
   quantity: 'qty', unit: 'unit', unit_price: 'unitPrice', page: 'page', trigger: 'trigger', trigger_zh: 'trigger',
   percentage: 'percent', due_rule: 'due', conditions: 'conditions', deadline_rule: 'deadlineRule', deadline_date: 'deadlineDate',
@@ -139,10 +140,20 @@ const FIELD_LABELS = { contract_no: 'contractNo', title: 'title', title_zh: 'tit
   exchange_rate_rule: 'fxRule', total_amount_text: 'totalText', party_a_address: 'addrA', party_b_address: 'addrB' };
 function showVal(v) { return v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)); }
 function who(name) { return name || t('system'); }
+// service period by month: 2026-01 至 2028-12
+function periodOf(r) {
+  const m = v => (/^\d{4}-\d{2}/.test(v || '') ? v.slice(0, 7) : '');
+  const a = m(r.start_date), b = m(r.end_date);
+  return a && b ? t('periodRange', { a, b }) : a ? t('periodFrom', { a }) : b ? t('periodTo', { b }) : '';
+}
+function signingOf(r) {
+  if (r.signing_kind === 'renewal') return r.renewal_no ? t('renewalN', { n: r.renewal_no }) : t('k_renewal');
+  return r.signing_kind === 'new' ? t('k_new') : '';
+}
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -502,7 +513,7 @@ const ListView = {
     const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 });
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
     const up = reactive({ total: 0, done: 0, created: 0 });
-    const f = reactive({ q: store.route.query.q || '', type: '', party: '', year: '', status: '', lifecycle: '', dept: '', project: store.route.query.project || '' });
+    const f = reactive({ q: store.route.query.q || '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: store.route.query.project || '' });
     const projects = ref([]);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
     const depts = ref([]);
@@ -530,13 +541,13 @@ const ListView = {
       if (rows.value.some(r => WORKING.includes(r.status))) timer = setTimeout(load, 3000);
     }
     function firstPage() { page.value = 1; load(); }
-    watch(() => [f.type, f.party, f.year, f.status, f.lifecycle, f.dept, f.project], firstPage);
+    watch(() => [f.type, f.party, f.year, f.status, f.lifecycle, f.signing, f.dept, f.project], firstPage);
     watch(() => f.q, () => { clearTimeout(debounce); debounce = setTimeout(firstPage, 300); });
     function onPage(n) { page.value = n; load(); window.scrollTo(0, 0); }
     function onPageSize(n) { pageSize.value = n; try { localStorage.setItem('cms_page_size', n); } catch (e) {} firstPage(); }
     onMounted(load);
     onBeforeUnmount(() => clearTimeout(timer));
-    const filtered = computed(() => !!(f.q || f.type || f.party || f.year || f.status || f.lifecycle || f.dept || f.project));
+    const filtered = computed(() => !!(f.q || f.type || f.party || f.year || f.status || f.lifecycle || f.signing || f.dept || f.project));
     const searching = computed(() => !!f.q.trim());
     const working = computed(() => WORKING.reduce((a, s) => a + (stats.value.by_status[s] || 0), 0));
 
@@ -564,7 +575,7 @@ const ListView = {
     function exportXlsx() { location.href = '/api/export.xlsx?' + filterParams().toString(); }
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
     return { projects, depts, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
-      onDialogClosed, exportXlsx, titleOf, TYPES, STATUSES, LIFECYCLES, WORKING, go };
+      onDialogClosed, exportXlsx, titleOf, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
   },
   template: `
   <div>
@@ -587,6 +598,8 @@ const ListView = {
       <el-input v-model="f.q" :placeholder="t('search')" clearable class="grow" size="large"><template #prefix><el-icon><Search /></el-icon></template></el-input>
       <el-select v-model="f.type" :placeholder="t('type')" clearable style="width:140px">
         <el-option v-for="x in TYPES" :key="x" :value="x" :label="t('t_' + x)" /></el-select>
+      <el-select v-model="f.signing" :placeholder="t('signingKind')" clearable style="width:120px">
+        <el-option v-for="x in SIGNINGS" :key="x" :value="x" :label="t('k_' + x)" /></el-select>
       <el-select v-model="f.party" :placeholder="t('party')" clearable filterable style="width:220px">
         <el-option v-for="x in stats.parties" :key="x" :value="x" :label="x" /></el-select>
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px">
@@ -608,18 +621,23 @@ const ListView = {
       <el-table v-if="rows.length" :data="rows" @row-click="r => go('detail', r.id)" row-class-name="click" style="width:100%">
         <el-table-column :label="t('year')" width="66">
           <template #default="{ row }"><span class="num">{{ row.year || '—' }}</span></template></el-table-column>
-        <el-table-column :label="t('contractNo')" width="145">
+        <el-table-column :label="t('contractNo')" :width="vw >= 1500 ? 145 : 136">
           <template #default="{ row }"><span class="mono-ish">{{ row.contract_no || '—' }}</span></template></el-table-column>
-        <el-table-column :label="t('title')" min-width="220">
+        <el-table-column :label="t('title')" :min-width="vw >= 1500 ? 220 : 170">
           <template #default="{ row }">
             <div class="t-title">{{ titleOf(row) }}</div>
             <div v-if="row.project_name" class="proj-line"><el-icon><FolderOpened /></el-icon>{{ row.project_name }}</div>
             <div class="muted small" v-if="WORKING.includes(row.status)">{{ row.progress }}</div>
           </template></el-table-column>
-        <el-table-column v-if="vw >= 1300" :label="t('type')" width="90">
+        <el-table-column v-if="vw >= 1640" :label="t('type')" width="104">
           <template #default="{ row }"><el-tag v-if="row.contract_type" type="info" effect="plain" size="small">{{ t('t_' + row.contract_type) }}</el-tag></template></el-table-column>
-        <el-table-column :label="t('partyB')" prop="party_b" min-width="160" show-overflow-tooltip />
-        <el-table-column v-if="depts.length && vw >= 1500" :label="t('department')" min-width="110">
+        <el-table-column :label="t('signingKind')" width="106">
+          <template #default="{ row }"><el-tag v-if="signingOf(row)" :type="row.signing_kind === 'renewal' ? 'primary' : 'info'" effect="plain" size="small">{{ signingOf(row) }}</el-tag>
+            <span v-else class="muted">—</span></template></el-table-column>
+        <el-table-column :label="t('servicePeriod')" :width="vw >= 1500 ? 178 : 112">
+          <template #default="{ row }"><span class="num period" :class="{ two: vw < 1500 }">{{ periodOf(row) || '—' }}</span></template></el-table-column>
+        <el-table-column :label="t('partyB')" prop="party_b" :min-width="vw >= 1500 ? 150 : 110" show-overflow-tooltip />
+        <el-table-column v-if="depts.length && vw >= 1680" :label="t('department')" min-width="110">
           <template #default="{ row }">
             <template v-if="(row.departments || []).length"><el-tag v-for="d in row.departments" :key="d.id" size="small" effect="plain" class="mr-xs">{{ d.name }}</el-tag></template>
             <span v-else class="muted small">{{ t('companyWide') }}</span>
@@ -632,11 +650,11 @@ const ListView = {
             <el-tag v-if="row.payments.overdue" type="danger" size="small" effect="plain" class="ml-xs">{{ t('payOverdue') }}</el-tag>
             <el-tag v-if="row.payments.incomplete" type="warning" size="small" effect="plain" class="ml-xs">{{ t('ps_incomplete') }}</el-tag>
           </template></template></el-table-column>
-        <el-table-column v-if="vw >= 1440" :label="t('signingDate')" width="105">
+        <el-table-column v-if="vw >= 1600" :label="t('signingDate')" width="105">
           <template #default="{ row }">{{ row.signing_date || row.effective_date || '—' }}</template></el-table-column>
         <el-table-column :label="t('status')" width="96" :fixed="vw >= 640 ? 'right' : false">
           <template #default="{ row }"><el-tag :type="statusTag(row.status)" size="small">{{ t('s_' + row.status) }}</el-tag></template></el-table-column>
-        <el-table-column v-if="vw >= 1600" :label="t('reviewedBy')" width="90">
+        <el-table-column v-if="vw >= 1780" :label="t('reviewedBy')" width="90">
           <template #default="{ row }"><span class="muted">{{ row.confirmed_by || '' }}</span></template></el-table-column>
       </el-table>
       <el-empty v-else-if="!loading && filtered" :description="t('noMatch')" />
@@ -1434,7 +1452,7 @@ const DetailView = {
 
     return { c, d, draft, editing, tab, showPdf, pdfPage, pdfKey, pdfRef, pages, srcMode, find, saving, isPdf, cur, title, subTitle, recon,
       startEdit, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
-      findWords, shownPages, openPage, go, FIELD_KIND, TYPES, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
+      findWords, shownPages, openPage, go, FIELD_KIND, TYPES, SIGNINGS, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
       projDlg, projSel, allProjects, projSaving, openProject, saveProject };
   },
   template: `
@@ -1447,6 +1465,7 @@ const DetailView = {
         <div class="meta-row">
           <span v-if="d && d.basic && d.basic.contract_no" class="mono-ish">{{ d.basic.contract_no }}</span>
           <el-tag v-if="c.contract_type" type="info" effect="plain" size="small">{{ t('t_' + c.contract_type) }}</el-tag>
+          <el-tag v-if="signingOf(c)" :type="c.signing_kind === 'renewal' ? 'primary' : 'info'" effect="plain" size="small">{{ signingOf(c) }}</el-tag>
           <el-tag :type="statusTag(c.status)" size="small">{{ t('s_' + c.status) }}</el-tag>
           <span v-if="c.page_count">{{ c.page_count }} {{ t('pages') }}<template v-if="c.ocr_pages"> · {{ c.ocr_pages }} {{ t('ocrPages') }}</template></span>
         </div>
@@ -1531,6 +1550,16 @@ const DetailView = {
                   <div class="f" v-if="editing">
                     <div class="k">{{ t('contractType') }}</div>
                     <el-select v-model="draft.contract_type" style="width:100%"><el-option v-for="x in TYPES" :key="x" :value="x" :label="t('t_' + x)" /></el-select>
+                  </div>
+                  <div class="f" v-if="editing || signingOf(c)">
+                    <div class="k">{{ t('signingKind') }}</div>
+                    <el-select v-if="editing" v-model="draft.basic.signing_kind" clearable @change="v => { if (v !== 'renewal') draft.basic.renewal_no = null; }" style="width:100%">
+                      <el-option v-for="x in SIGNINGS" :key="x" :value="x" :label="t('k_' + x)" /></el-select>
+                    <div v-else class="v">{{ signingOf(c) }}</div>
+                  </div>
+                  <div class="f" v-if="editing && draft.basic.signing_kind === 'renewal'">
+                    <div class="k">{{ t('renewalNo') }}</div>
+                    <el-input-number v-model="draft.basic.renewal_no" :min="1" :max="99" :precision="0" :value-on-clear="null" controls-position="right" style="width:100%" />
                   </div>
                   <div class="f" v-for="[k, l] in basicFields" :key="k" v-show="editing || (d.basic && d.basic[k])">
                     <div class="k">{{ t(l) }}<template v-if="k === 'title_zh'"> (中文)</template></div>

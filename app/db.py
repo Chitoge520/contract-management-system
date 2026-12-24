@@ -17,7 +17,7 @@ _lock = threading.RLock()
 
 SCALAR_FIELDS = [
     "contract_type", "contract_no", "title", "title_zh", "party_a", "party_b",
-    "signing_date", "effective_date", "start_date", "end_date", "currency", "total_amount",
+    "signing_date", "effective_date", "start_date", "end_date", "signing_kind", "renewal_no", "currency", "total_amount",
 ]
 
 
@@ -134,8 +134,20 @@ def to_float(v):
         return None
 
 
+def clean_signing(data):
+    """signing_kind is new / renewal / null; renewal_no a whole number from 1, only for a renewal."""
+    basic = data.get("basic")
+    if not isinstance(basic, dict) or not ("signing_kind" in basic or "renewal_no" in basic):
+        return
+    kind = basic.get("signing_kind")
+    basic["signing_kind"] = kind if kind in ("new", "renewal") else None
+    n = to_float(basic.get("renewal_no"))
+    basic["renewal_no"] = int(n) if basic["signing_kind"] == "renewal" and n and 1 <= n <= 99 and n == int(n) else None
+
+
 def save_data(cid, data, model=None):
     """Persist the (possibly edited) extraction JSON and sync searchable columns + line items."""
+    clean_signing(data)
     basic = data.get("basic", {}) or {}
     amount = data.get("amount", {}) or {}
     vals = {
@@ -149,6 +161,8 @@ def save_data(cid, data, model=None):
         "effective_date": basic.get("effective_date"),
         "start_date": basic.get("start_date"),
         "end_date": basic.get("end_date"),
+        "signing_kind": basic.get("signing_kind"),
+        "renewal_no": basic.get("renewal_no"),
         "currency": amount.get("currency"),
         "total_amount": to_float(amount.get("total_amount")),
     }

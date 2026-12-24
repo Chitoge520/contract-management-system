@@ -693,7 +693,7 @@ def _hits(cid, data, words):
 YEAR_SQL = "substr(coalesce(contracts.signing_date, contracts.effective_date, contracts.start_date, contracts.uploaded_at),1,4)"
 
 
-def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project=""):
+def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project="", signing=""):
     """WHERE clause (and args) for the contract list and the Excel export, limited to what the user may see."""
     cond, args = access.visible_sql(user, "contracts")
     sql = cond
@@ -722,6 +722,9 @@ def _contract_filter(user, q="", type="", party="", status="", lifecycle="", yea
     if lifecycle:
         sql += " AND lifecycle_status=?"
         args.append(lifecycle)
+    if signing:
+        sql += " AND signing_kind=?"
+        args.append(signing)
     if year:
         sql += f" AND {YEAR_SQL}=?"
         args.append(str(year))
@@ -743,11 +746,11 @@ CONTRACT_ORDER = f" ORDER BY {YEAR_SQL} DESC, contracts.id DESC"
 
 @app.get("/api/contracts")
 def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "", year: str = "",
-                   dept: str = "", project: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
+                   dept: str = "", project: str = "", signing: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
     """Newest year first. With page_size the answer is one page: {"total", "page", "page_size", "rows"};
     without it, the whole list (used by the AI assistant's contract picker)."""
     can_projects, can_payments = _has(user, "module.projects"), _has(user, "module.payments")
-    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "")
+    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing)
     sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {PROJECT_NAME_SQL} FROM contracts WHERE {where}{CONTRACT_ORDER}"
     total = None
     if page_size > 0:
@@ -841,6 +844,7 @@ def update_contract(cid: int, body: dict = Body(...), user=Depends(require("cont
             raise HTTPException(400, "Invalid data")
         _require_idle(row)  # notes and contract status may still be changed while the AI is working
         old = json.loads(row["data_json"]) if row.get("data_json") else {}
+        db.clean_signing(body["data"])
         changes = auth.diff(old, body["data"])
         if changes:
             db.save_data(cid, body["data"])
@@ -1339,7 +1343,7 @@ def _xlsx_safe(v):
 
 @app.get("/api/export.xlsx")
 def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "",
-                year: str = "", dept: str = "", project: str = "", user=Depends(require("contract.export"))):
+                year: str = "", dept: str = "", project: str = "", signing: str = "", user=Depends(require("contract.export"))):
     """Export the given ids, or else every contract matching the list filters (all pages, not just the one shown)."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -1350,7 +1354,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
         rows = [db.q("SELECT * FROM contracts WHERE id=?", (i,), one=True) for i in id_list]
         rows = [r for r in rows if r]
     else:
-        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project)
+        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
     names = {p["id"]: p["name"] for p in db.q("SELECT id, name FROM projects")} if _has(user, "module.projects") else {}
     auth.log(user, "export", detail={"contracts": len(rows)})
@@ -1374,17 +1378,18 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     data = []
     for r in rows:
         d = json.loads(r["data_json"]) if r.get("data_json") else {}
-        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"], r["party_a"], r["party_b"],
+        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
+                     {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]), r["renewal_no"], r["party_a"], r["party_b"],
                      r["signing_date"], r["effective_date"], r["start_date"], r["end_date"],
                      (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
                      (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
                      r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
                      d.get("summary_zh"), r["file_name"]])
-    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
-               "生效日期 Effective", "开始 Start", "结束 End", "期限 Term", "币种 Currency", "总金额 Total",
+    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
+               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "期限 Term", "币种 Currency", "总金额 Total",
                "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
                "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
+          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
 
     ws2 = wb.create_sheet("明细 Line items")
     data = []

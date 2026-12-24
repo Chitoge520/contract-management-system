@@ -114,6 +114,14 @@ and return ONE JSON object that follows the schema below exactly. Rules:
 - Use ONLY information stated in the contract. Never guess. Unknown -> null (or [] for lists).
 - Amounts: plain numbers without thousand separators (e.g. 66000). Percentages as numbers (30 for 30%).
 - Dates: "YYYY-MM-DD" only if a concrete date is written; otherwise null and describe the rule in the *_rule / text fields.
+- start_date / end_date: the period the contract covers (service, maintenance, licence or lease period), not the delivery
+  deadline. If only a month is written use its first / last day. If the contract gives a concrete start date and a duration
+  (e.g. "36 months from 2026-01-01"), calculate end_date; the same if the period starts on the signing or effective date and
+  that date is written. No concrete start -> null, and describe the period in term_text.
+- signing_kind: "renewal" if the text says this contract renews, extends or continues an earlier contract between the
+  parties (renewal, extension, prolongation, renewed term, reference to the previous agreement it follows); "new" if nothing
+  in the text points to an earlier contract. A clause about a possible FUTURE renewal does not make it a renewal.
+  renewal_no: which renewal it is (1 = first renewal), only if the text states it or lists the earlier contracts; else null.
 - "page": the page number (from the PAGE markers) where the information appears.
 - line_items: list EVERY priced item / service / module / goods line from the price table(s), in order, including
   each sub-module with its own price. If a row has no own price (merged/part of a group), still list it with amount null.
@@ -135,6 +143,7 @@ JSON schema:
     "party_a": str|null, "party_a_address": str|null, "party_b": str|null, "party_b_address": str|null,
     "signing_date": str|null, "effective_date": str|null, "effective_date_rule": str|null,
     "start_date": str|null, "end_date": str|null, "term_text": str|null,
+    "signing_kind": "new"|"renewal"|null, "renewal_no": int|null,
     "governing_law": str|null, "dispute_resolution": str|null, "language": str|null
   },
   "summary_zh": str, "summary_en": str,
