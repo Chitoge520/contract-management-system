@@ -1086,27 +1086,28 @@ const ProjectsView = {
     <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input></div>
     <div class="panel" v-loading="loading">
       <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" row-class-name="click">
-        <el-table-column :label="t('project')" min-width="200">
+        <el-table-column :label="t('project')" min-width="180">
           <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a>
             <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div>
             <BudgetBar v-if="vw < 900 && row.budget" :p="row" class="mt-xs" /></template></el-table-column>
-        <el-table-column :label="t('contractCount')" :width="lang === 'en' ? 104 : 90" align="right">
-          <template #default="{ row }"><el-button v-if="row.contracts" link type="primary" class="num" :title="t('projectContracts')" @click.stop="go('list', null, { project: row.id })">{{ row.contracts }}</el-button><span v-else class="muted num">0</span></template></el-table-column>
-        <el-table-column v-if="vw >= 900" :label="t('archivedFiles')" width="90" align="right">
+        <el-table-column :label="t('contractCount')" :width="lang === 'en' ? 100 : 80" align="right">
+          <template #default="{ row }"><span class="num" :class="{ muted: !row.contracts }">{{ row.contracts }}</span></template></el-table-column>
+        <el-table-column v-if="vw >= 900" :label="t('archivedFiles')" :width="lang === 'en' ? 70 : 90" align="right">
           <template #default="{ row }"><span class="num" :class="{ muted: !row.files }">{{ row.files }}</span></template></el-table-column>
-        <el-table-column v-if="vw >= 900" :label="t('projectValue')" width="150" align="right">
+        <el-table-column v-if="vw >= 900" :label="t('projectValue')" width="140" align="right">
           <template #default="{ row }"><div v-for="v in row.values" :key="v.currency" class="money"><span class="cur">{{ v.currency }}</span> <span class="amt">{{ fmt(v.total) }}</span></div>
             <span v-if="!row.values.length" class="muted">—</span></template></el-table-column>
-        <el-table-column v-if="vw >= 900" :label="can('module.payments') ? t('budgetExec') : t('budget')" width="230">
+        <el-table-column v-if="vw >= 900" :label="can('module.payments') ? t('budgetExec') : t('budget')" width="220">
           <template #default="{ row }"><BudgetBar :p="row" /></template></el-table-column>
-        <el-table-column v-if="can('module.payments')" :label="t('payProgress')" width="110">
+        <el-table-column v-if="can('module.payments')" :label="t('payProgress')" width="100">
           <template #default="{ row }"><template v-if="row.nodes">
             <div class="num" :class="{ danger: row.overdue }">{{ row.paid }} / {{ row.nodes }}</div>
             <el-progress :percentage="Math.round(100 * row.paid / row.nodes)" :show-text="false" :stroke-width="5" :status="row.paid === row.nodes ? 'success' : ''" />
             <el-tag v-if="row.overdue" type="danger" size="small" effect="plain" class="mt-xs">{{ t('ps_overdue') }} {{ row.overdue }}</el-tag>
           </template><span v-else class="muted">—</span></template></el-table-column>
-        <el-table-column :width="vw >= 640 ? 210 : 100" align="right">
+        <el-table-column :width="vw >= 640 ? 276 : 100" align="right">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="go('list', null, { project: row.id })">{{ t('projectContracts') }}</el-button>
             <el-button v-if="can('module.payments')" link type="primary" size="small" @click.stop="go('payments', null, { project: row.id, status: '' })">{{ t('navPayments') }}</el-button>
             <template v-if="can('project.manage')">
               <el-button link size="small" @click.stop="openEdit(row)">{{ t('edit') }}</el-button>
