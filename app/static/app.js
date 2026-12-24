@@ -140,9 +140,9 @@ const FIELD_LABELS = { contract_no: 'contractNo', title: 'title', title_zh: 'tit
   exchange_rate_rule: 'fxRule', total_amount_text: 'totalText', party_a_address: 'addrA', party_b_address: 'addrB' };
 function showVal(v) { return v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)); }
 function who(name) { return name || t('system'); }
-// service period by month: 2026-01 至 2028-12
+// service period: 2026-01-01 至 2028-12-31
 function periodOf(r) {
-  const m = v => (/^\d{4}-\d{2}/.test(v || '') ? v.slice(0, 7) : '');
+  const m = v => (/^\d{4}-\d{2}/.test(v || '') ? v.slice(0, 10) : '');
   const a = m(r.start_date), b = m(r.end_date);
   return a && b ? t('periodRange', { a, b }) : a ? t('periodFrom', { a }) : b ? t('periodTo', { b }) : '';
 }
@@ -623,7 +623,7 @@ const ListView = {
           <template #default="{ row }"><span class="num">{{ row.year || '—' }}</span></template></el-table-column>
         <el-table-column :label="t('contractNo')" :width="vw >= 1500 ? 145 : 136">
           <template #default="{ row }"><span class="mono-ish">{{ row.contract_no || '—' }}</span></template></el-table-column>
-        <el-table-column :label="t('title')" :min-width="vw >= 1500 ? 220 : 170">
+        <el-table-column :label="t('title')" :min-width="vw >= 1500 ? 200 : 170">
           <template #default="{ row }">
             <div class="t-title">{{ titleOf(row) }}</div>
             <div v-if="row.project_name" class="proj-line"><el-icon><FolderOpened /></el-icon>{{ row.project_name }}</div>
@@ -634,8 +634,8 @@ const ListView = {
         <el-table-column :label="t('signingKind')" width="106">
           <template #default="{ row }"><el-tag v-if="signingOf(row)" :type="row.signing_kind === 'renewal' ? 'primary' : 'info'" effect="plain" size="small">{{ signingOf(row) }}</el-tag>
             <span v-else class="muted">—</span></template></el-table-column>
-        <el-table-column :label="t('servicePeriod')" :width="vw >= 1500 ? 178 : 112">
-          <template #default="{ row }"><span class="num period" :class="{ two: vw < 1500 }">{{ periodOf(row) || '—' }}</span></template></el-table-column>
+        <el-table-column :label="t('servicePeriod')" width="134">
+          <template #default="{ row }"><span class="num period">{{ periodOf(row) || '—' }}</span></template></el-table-column>
         <el-table-column :label="t('partyB')" prop="party_b" :min-width="vw >= 1500 ? 150 : 110" show-overflow-tooltip />
         <el-table-column v-if="depts.length && vw >= 1680" :label="t('department')" min-width="110">
           <template #default="{ row }">
