@@ -462,3 +462,24 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .period-filter > .muted { white-space: nowrap; }
 .month-two { display: flex; align-items: center; gap: 6px; width: 100%; }
 .month-two .el-date-editor { flex: 1; min-width: 0; width: auto; }
+
+/* dashboard */
+.dash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.dash-grid.one { grid-template-columns: minmax(0, 1fr); }
+.dash-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px; margin-bottom: 10px; min-height: 24px; }
+.dash-head h2 { margin: 0; }
+.dash-ctl { display: flex; flex-wrap: wrap; gap: 8px; }
+.dash-list { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+.dash-list li { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line-2); }
+.dash-list li:first-child { border-top: 0; }
+.dash-main { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.dash-side { flex: none; text-align: right; }
+.bars { display: grid; grid-template-columns: fit-content(260px) minmax(60px, 1fr) max-content; gap: 10px 14px; align-items: center; }
+.bar-row { display: contents; }
+.bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { height: 14px; }
+.bar-fill { height: 100%; min-width: 2px; background: var(--sea); border-radius: 0 4px 4px 0; }
+.bar-fill.rest { background: #A9B4BF; }
+.bar-val { text-align: right; }
+@media (max-width: 1100px) { .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+@media (max-width: 640px) { .bars { grid-template-columns: fit-content(120px) minmax(40px, 1fr) max-content; } }

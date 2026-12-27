@@ -112,7 +112,7 @@ function parseHash() {
   if (mp) return { name: 'project', id: Number(mp[1]), query };
   const ma = h.match(/^ai(?:\/(\d+))?/);
   if (ma) return { name: 'ai', id: ma[1] ? Number(ma[1]) : null, query };
-  for (const n of ['audit', 'users', 'settings', 'payments', 'projects']) if (h.startsWith(n)) return { name: n, id: null, query };
+  for (const n of ['dashboard', 'audit', 'users', 'settings', 'payments', 'projects']) if (h.startsWith(n)) return { name: n, id: null, query };
   return { name: 'list', id: null, query };
 }
 function pathLabel(path) {
@@ -514,7 +514,8 @@ const ListView = {
     const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 });
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
     const up = reactive({ total: 0, done: 0, created: 0 });
-    const f = reactive({ q: store.route.query.q || '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: store.route.query.project || '' });
+    const f = reactive({ q: '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: '' });
+    for (const k in f) if (store.route.query[k]) f[k] = store.route.query[k];   // links from the dashboard and the projects page
     const projects = ref([]);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
     const depts = ref([]);
@@ -1202,6 +1203,127 @@ const ProjectsView = {
       <el-button class="mt-s" @click="stRows.push({ name: '' })"><el-icon><Plus /></el-icon>{{ t('addStage') }}</el-button>
       <template #footer><el-button @click="stDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="stBusy" @click="saveStages">{{ t('save') }}</el-button></template>
     </el-dialog>
+  </div>`,
+};
+
+// ---------- dashboard ----------
+const DashboardView = {
+  mixins: [mixin], components: { BudgetBar },
+  setup() {
+    const d = ref(null); const projects = ref(null); const loading = ref(true); const failed = ref('');
+    async function load() {
+      try {
+        const [a, b] = await Promise.all([api('/api/dashboard'), can('module.projects') ? api('/api/projects') : null]);
+        d.value = a; projects.value = b && b.projects;
+        if (!a.totals.some(x => x.currency === metric.value)) metric.value = 'count';
+        if (!a.expiry.soon.count && a.expiry.expired.count) tab.value = 'expired';
+      } catch (e) { failed.value = e.message; }
+      loading.value = false;
+    }
+    onMounted(load);
+    function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
+
+    // expiry
+    const tab = ref('soon'); const days = ref(90);
+    const soonCount = computed(() => d.value.soon_days.filter(n => n <= days.value).length);
+    const expiryRows = computed(() => tab.value === 'soon' ? d.value.expiry.soon.rows.filter(r => r.days <= days.value) : d.value.expiry[tab.value].rows);
+    const expiryTotal = computed(() => tab.value === 'soon' ? soonCount.value : d.value.expiry[tab.value].count);
+
+    // budget: highest share first
+    const pct = p => { const s = (p.spent || []).find(x => x.currency === p.budget_currency); return (s ? s.total : 0) / p.budget; };
+    const budgets = computed(() => (projects.value || []).filter(p => p.budget).sort((a, b) => pct(b) - pct(a)));
+    const noBudget = computed(() => (projects.value || []).filter(p => !p.budget).length);
+    const over = computed(() => budgets.value.filter(p => pct(p) > 1).length);
+
+    // statistics: one dimension, one measure (number of contracts, or the amount in one currency)
+    const dim = ref('type'); const metric = ref('count');
+    const DIMS = ['type', 'year', 'dept', 'party'];
+    function label(g) {
+      if (dim.value === 'type') return g.key ? t('t_' + g.key) : t('unknown');
+      if (dim.value === 'dept') return g.key === 'none' ? t('companyWide') : g.label;
+      return g.label || t('unknown');
+    }
+    const bars = computed(() => {
+      const all = d.value.groups[dim.value].map(g => ({ key: g.key, label: label(g), v: metric.value === 'count' ? g.count : g.amounts[metric.value] || 0 })).filter(g => g.v);
+      if (dim.value !== 'year') all.sort((a, b) => b.v - a.v);
+      let out = all;
+      if (all.length > 10) {
+        const rest = all.slice(9);
+        out = all.slice(0, 9).concat({ key: '', rest: true, label: t('othersN', { n: rest.length }), v: Math.round(rest.reduce((s, g) => s + g.v, 0) * 100) / 100 });
+      }
+      const max = Math.max(...out.map(g => g.v), 1);
+      return out.map(g => ({ ...g, w: Math.max(0.5, 100 * g.v / max), text: metric.value === 'count' ? String(g.v) : fmt(g.v, metric.value) }));
+    });
+    function openBar(g) { go('list', null, { [dim.value]: dim.value === 'party' ? g.label : g.key }); }
+    return { d, projects, loading, failed, titleOf, tab, days, soonCount, expiryRows, expiryTotal, budgets, noBudget, over, dim, metric, DIMS, bars, openBar, go };
+  },
+  template: `
+  <div v-loading="loading" class="dash">
+    <div class="ph"><div><h1>{{ t('navDashboard') }}</h1><div class="sub" v-if="d">{{ t('dashSub', { d: d.today }) }}</div></div></div>
+    <el-alert v-if="failed" type="error" :closable="false" show-icon :title="failed" />
+    <template v-if="d">
+      <div class="ledger">
+        <div><div class="k">{{ t('total') }}</div><div class="v">{{ d.count }}</div></div>
+        <div><div class="k">{{ t('l_active') }}</div><div class="v">{{ d.active }}</div></div>
+        <div><div class="k">{{ t('expireIn', { n: 90 }) }}</div><div class="v" :class="{ amber: d.soon_days.some(n => n <= 90) }">{{ d.soon_days.filter(n => n <= 90).length }}</div></div>
+        <div><div class="k">{{ t('expiredOpen') }}</div><div class="v" :class="{ danger: d.expiry.expired.count }">{{ d.expiry.expired.count }}</div></div>
+        <div v-if="projects"><div class="k">{{ t('overBudgetProjects') }}</div><div class="v" :class="{ danger: over }">{{ over }}</div></div>
+        <div v-for="x in d.totals.slice(0, 3)" :key="x.currency"><div class="k">{{ t('totalAmount') }}（{{ x.currency }}）</div><div class="v">{{ fmt(x.total) }}</div></div>
+      </div>
+
+      <div class="dash-grid" :class="{ one: !projects }">
+        <section class="card">
+          <div class="dash-head"><h2>{{ t('expiryTitle') }}</h2>
+            <el-select v-if="tab === 'soon'" v-model="days" size="small" style="width:110px" :aria-label="t('expiryTitle')">
+              <el-option v-for="n in [30, 90, 180]" :key="n" :value="n" :label="t('withinDays', { n })" /></el-select></div>
+          <el-radio-group v-model="tab" size="small" class="mb-s">
+            <el-radio-button value="soon">{{ t('expSoon') }} {{ soonCount }}</el-radio-button>
+            <el-radio-button value="expired">{{ t('expExpired') }} {{ d.expiry.expired.count }}</el-radio-button>
+            <el-radio-button value="no_end">{{ t('expNoEnd') }} {{ d.expiry.no_end.count }}</el-radio-button>
+          </el-radio-group>
+          <ul v-if="expiryRows.length" class="dash-list">
+            <li v-for="r in expiryRows" :key="r.id">
+              <div class="dash-main"><a class="t-title" :href="'#/c/' + r.id">{{ titleOf(r) }}</a>
+                <div class="muted small">{{ [r.contract_no, r.party_b].filter(Boolean).join(' · ') }}</div></div>
+              <div class="dash-side" v-if="r.end_date && r.days !== undefined"><div class="num">{{ r.end_date }}</div>
+                <div class="small num" :class="r.days < 0 ? 'danger' : r.days <= 30 ? 'amber' : 'muted'">{{ r.days < 0 ? t('expiredDays', { n: -r.days }) : r.days === 0 ? t('expToday') : t('daysLeft', { n: r.days }) }}</div></div>
+            </li>
+          </ul>
+          <el-empty v-else :description="t('expNone')" :image-size="50" />
+          <div v-if="expiryTotal > expiryRows.length" class="muted small mt-xs">{{ t('shownOf', { a: expiryRows.length, b: expiryTotal }) }}</div>
+        </section>
+
+        <section v-if="projects" class="card">
+          <div class="dash-head"><h2>{{ can('module.payments') ? t('budgetExec') : t('budget') }}</h2></div>
+          <ul v-if="budgets.length" class="dash-list">
+            <li v-for="p in budgets" :key="p.id"><div class="dash-main"><a class="t-title" :href="'#/p/' + p.id">{{ p.name }}</a>
+              <BudgetBar :p="p" class="mt-xs" /></div></li>
+          </ul>
+          <el-empty v-else :description="t('noBudgets')" :image-size="50" />
+          <div v-if="noBudget" class="small mt-xs"><a href="#/projects">{{ t('projectsNoBudget', { n: noBudget }) }}</a></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="dash-head"><h2>{{ t('statsTitle') }}</h2>
+          <div class="dash-ctl">
+            <el-radio-group v-model="dim" size="small"><el-radio-button v-for="x in DIMS" :key="x" :value="x">{{ t('dim_' + x) }}</el-radio-button></el-radio-group>
+            <el-select v-model="metric" size="small" style="width:150px" :aria-label="t('statsTitle')">
+              <el-option value="count" :label="t('contractCount')" />
+              <el-option v-for="x in d.totals" :key="x.currency" :value="x.currency" :label="t('amount') + '（' + x.currency + '）'" /></el-select>
+          </div></div>
+        <div v-if="bars.length" class="bars">
+          <div v-for="g in bars" :key="g.key + g.label" class="bar-row">
+            <a v-if="g.key" href="#" class="bar-name" :title="g.label" @click.prevent="openBar(g)">{{ g.label }}</a>
+            <span v-else class="bar-name muted" :title="g.label">{{ g.label }}</span>
+            <div class="bar-track" :title="g.label + '：' + g.text"><div class="bar-fill" :class="{ rest: g.rest }" :style="{ width: g.w + '%' }"></div></div>
+            <span class="num bar-val">{{ g.text }}</span>
+          </div>
+        </div>
+        <el-empty v-else :description="t('noStats')" :image-size="50" />
+        <div v-if="dim === 'dept'" class="muted small mt-s">{{ t('deptStatsNote') }}</div>
+      </section>
+    </template>
   </div>`,
 };
 
@@ -2512,7 +2634,7 @@ const SettingsView = {
 // ---------- root ----------
 const Root = {
   mixins: [mixin],
-  components: { AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, ProjectArchiveView, PwRules },
+  components: { DashboardView, AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, ProjectArchiveView, PwRules },
   setup() {
     const epLocale = computed(() => store.lang === 'zh' ? ElementPlusLocaleZhCn : ElementPlusLocaleEn);
     function sync() { store.route = parseHash(); window.scrollTo(0, 0); }
@@ -2587,6 +2709,7 @@ const Root = {
           <div class="brand"><div class="brand-mark" aria-hidden="true"></div>
             <div><div class="brand-name">{{ t('appName') }}</div><div class="brand-sub">SIPG Bayport</div></div></div>
           <el-menu :default-active="active" @select="k => go(k)" background-color="transparent" text-color="#C9D3DD" active-text-color="#ffffff" class="nav-menu">
+            <el-menu-item index="dashboard"><el-icon><DataLine /></el-icon><span>{{ t('navDashboard') }}</span></el-menu-item>
             <el-menu-item index="list"><el-icon><Tickets /></el-icon><span>{{ t('navContracts') }}</span></el-menu-item>
             <el-menu-item v-if="can('module.projects')" index="projects"><el-icon><FolderOpened /></el-icon><span>{{ t('navProjects') }}</span></el-menu-item>
             <el-menu-item v-if="can('module.payments')" index="payments"><el-icon><Wallet /></el-icon><span>{{ t('navPayments') }}</span></el-menu-item>
@@ -2619,7 +2742,8 @@ const Root = {
         <main class="main" :class="{ 'main-ai': store.route.name === 'ai' }">
           <template v-if="forced"></template>
           <template v-else-if="allowed">
-            <ListView v-if="store.route.name === 'list'" :key="'l' + (store.route.query.q || '') + '|' + (store.route.query.project || '')" />
+            <ListView v-if="store.route.name === 'list'" :key="'l' + JSON.stringify(store.route.query)" />
+            <DashboardView v-else-if="store.route.name === 'dashboard'" />
             <DetailView v-else-if="store.route.name === 'detail'" :id="store.route.id" :key="'d' + store.route.id + JSON.stringify(store.route.query)" />
             <AuditView v-else-if="store.route.name === 'audit'" />
             <PaymentsView v-else-if="store.route.name === 'payments'" :key="'pay' + (store.route.query.project || '')" />

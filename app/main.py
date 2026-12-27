@@ -959,6 +959,72 @@ def stats(user=Depends(current_user)):
     return {"by_status": by_status, "parties": parties, "years": years, "count": sum(by_status.values())}
 
 
+# ================= dashboard =================
+EXPIRY_DAYS = 180     # longest "expiring soon" window
+DASH_LIST = 100       # rows per list; the totals are always complete
+
+
+@app.get("/api/dashboard")
+def dashboard(user=Depends(current_user)):
+    """Figures over the contracts this user may see. Amounts are kept per currency and never added together.
+    Project budgets come from /api/projects, which has its own permissions."""
+    from datetime import date
+    cond, args = access.visible_sql(user, "contracts")
+    rows = db.q("SELECT id, contract_no, title, title_zh, file_name, party_b, contract_type, currency, total_amount, end_date, status, "
+                f"coalesce(lifecycle_status,'active') lifecycle, {YEAR_SQL} year FROM contracts WHERE {cond}", args)
+    depts = access.departments_map([r["id"] for r in rows])
+    today = date.fromisoformat(payments.today())
+    groups = {"type": {}, "year": {}, "dept": {}, "party": {}}
+
+    def add(dim, key, label, r):
+        g = groups[dim].setdefault(key, {"key": key, "label": label, "count": 0, "amounts": {}})
+        g["count"] += 1
+        if r["total_amount"] is not None and r["currency"]:
+            cur = r["currency"].upper()
+            g["amounts"][cur] = round(g["amounts"].get(cur, 0) + r["total_amount"], 2)
+
+    totals, currencies = {}, {}
+    expiry = {"expired": [], "soon": [], "no_end": []}
+    for r in rows:
+        add("type", r["contract_type"] or "", None, r)
+        add("year", r["year"] or "", r["year"], r)
+        for d in depts[r["id"]] or [{"id": "none", "name": None}]:
+            add("dept", str(d["id"]), d["name"], r)
+        party = " ".join((r["party_b"] or "").split())
+        add("party", party.lower(), party or None, r)
+        if r["total_amount"] is not None and r["currency"]:
+            cur = r["currency"].upper()
+            totals[cur] = round(totals.get(cur, 0) + r["total_amount"], 2)
+            currencies[cur] = currencies.get(cur, 0) + 1
+        if r["lifecycle"] != "active":
+            continue
+        item = {k: r[k] for k in ("id", "contract_no", "title", "title_zh", "file_name", "party_b", "end_date")}
+        try:
+            days = (date.fromisoformat(r["end_date"]) - today).days if r["end_date"] else None
+        except ValueError:
+            days = None
+        if days is None:
+            if r["status"] in ("review", "confirmed"):
+                expiry["no_end"].append(item)
+        elif days < 0:
+            expiry["expired"].append(dict(item, days=days))
+        elif days <= EXPIRY_DAYS:
+            expiry["soon"].append(dict(item, days=days))
+    expiry["expired"].sort(key=lambda x: -x["days"])
+    expiry["soon"].sort(key=lambda x: x["days"])
+    expiry["no_end"].sort(key=lambda x: -x["id"])
+    by_count = lambda g: (-g["count"], str(g["label"] or ""))
+    return {"count": len(rows), "active": sum(r["lifecycle"] == "active" for r in rows),
+            "totals": [{"currency": c, "total": totals[c]} for c in sorted(totals, key=lambda c: (-currencies[c], c))],
+            "expiry": {k: {"count": len(v), "rows": v[:DASH_LIST]} for k, v in expiry.items()},
+            "soon_days": [x["days"] for x in expiry["soon"]],
+            "groups": {"type": sorted(groups["type"].values(), key=by_count),
+                       "year": sorted(groups["year"].values(), key=lambda g: g["key"], reverse=True),
+                       "dept": sorted(groups["dept"].values(), key=by_count),
+                       "party": sorted(groups["party"].values(), key=by_count)},
+            "today": today.isoformat()}
+
+
 # ================= projects =================
 def _project_body(user, body, current=None):
     name = (body.get("name") if "name" in body else (current or {}).get("name") or "")
