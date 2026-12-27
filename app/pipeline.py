@@ -3,7 +3,7 @@ import queue
 import threading
 import traceback
 
-from . import db, payments
+from . import db, payments, relations, suppliers
 from .extract_text import read_any
 from .llm import extract_contract
 from .redact import redact_text
@@ -49,6 +49,8 @@ def _process(cid, stage, current=None):
         if not _exists(cid):
             return
         db.save_data(cid, data, model)
+        suppliers.link(cid)
+        relations.apply_signing(cid)
         payments.sync_from_extraction(cid, data)  # payment nodes from the extracted payment terms
         db.set_status(cid, "review", None)
     from . import auth

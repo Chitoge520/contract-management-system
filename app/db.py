@@ -190,4 +190,6 @@ def save_data(cid, data, model=None):
 
 def delete_contract(cid):
     """Pages, line items and department links go with it (foreign keys, see schema.py)."""
-    ex("DELETE FROM contracts WHERE id=?", (cid,))
+    with tx() as c:
+        c.execute("UPDATE contracts SET relation=NULL, parent_id=NULL WHERE parent_id=?", (cid,))
+        c.execute("DELETE FROM contracts WHERE id=?", (cid,))
