@@ -997,6 +997,19 @@ def _project_budget(body, current=None):
     return amount, currency
 
 
+def _project_period(body, current=None):
+    """(start, end) months "YYYY-MM"; both or none. Fields left out keep their value."""
+    cur = current or {}
+    a, b = ((body[k] if k in body else cur.get(k)) or None for k in ("start_month", "end_month"))
+    if a is None and b is None:
+        return None, None
+    if not all(isinstance(m, str) and re.fullmatch(r"(19|20)\d\d-(0[1-9]|1[0-2])", m) for m in (a, b)):
+        raise HTTPException(400, "请选择项目周期的开始年月和结束年月 / Choose both the start and the end month")
+    if a > b:
+        raise HTTPException(400, "结束年月不能早于开始年月 / The end month is before the start month")
+    return a, b
+
+
 def _project_spent(user):
     """{project_id: [{"currency", "total"}]}: complete payment records of the contracts this user may see.
     None without the payments module. Currencies are never added together."""
@@ -1055,10 +1068,11 @@ def list_projects(user=Depends(projects_user)):
 def add_project(body: dict = Body(...), user=Depends(require("project.manage"))):
     name, code, note = _project_body(user, body)
     budget, cur = _project_budget(body)
+    start, end = _project_period(body)
     own = user.get("department_id")   # default as for contracts: the department of the person who creates it
     ids = access.check_project_departments(user, body["department_ids"] if "department_ids" in body else [own] if own else [])
-    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, created_at, created_by) VALUES (?,?,?,?,?,?,?)",
-                (name, code, note, budget, cur, db.now(), _name(user)))
+    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, start_month, end_month, created_at, created_by) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (name, code, note, budget, cur, start, end, db.now(), _name(user)))
     access.set_project_departments(pid, ids)
     p = _project(pid, user)
     auth.log(user, "project_create", detail=dict({"name": name, "code": code, "departments": [d["name"] for d in p["departments"]]},
@@ -1071,15 +1085,17 @@ def update_project(pid: int, body: dict = Body(...), user=Depends(require("proje
     p = _project(pid, user)
     name, code, note = _project_body(user, body, p)
     budget, cur = _project_budget(body, p)
+    start, end = _project_period(body, p)
     before = [d["name"] for d in p["departments"]]
     ids = access.check_project_departments(user, body["department_ids"]) if "department_ids" in body else None
-    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=? WHERE id=?",
-          (name, code, note, budget, cur, pid))
+    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=?, start_month=?, end_month=? WHERE id=?",
+          (name, code, note, budget, cur, start, end, pid))
     if ids is not None:
         access.set_project_departments(pid, ids)
     new = _project(pid, user)
     changes = {k: [p[k], v] for k, v in (
-        ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur)) if (p[k] or None) != v}
+        ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur),
+        ("start_month", start), ("end_month", end)) if (p[k] or None) != v}
     after = [d["name"] for d in new["departments"]]
     if after != before:
         changes["departments"] = [before, after]

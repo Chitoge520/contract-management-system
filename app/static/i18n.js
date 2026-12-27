@@ -81,7 +81,7 @@ window.I18N = {
     f_warranty: '质保', f_penalties: '违约金', f_key_clauses: '关键条款', f_type_specific: '类型专属', f_attachments: '附件',
     f_summary_zh: '中文摘要', f_summary_en: '英文摘要', f_scope_zh: '中文范围', f_scope_en: '英文范围', f_contract_type: '合同类型', f_risk_notes_zh: '注意事项',
 
-    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', projectDeptHelp: '仅所选部门可见；不选则全公司可见。', projectOfOtherDept: '其他部门的项目', deptHelp: '合同只对所选部门的人员可见（管理员和“可查看所有合同和项目”的部门除外）。不选任何部门表示全公司可见。',
+    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', projectPeriod: '项目周期', startMonth: '开始年月', endMonth: '结束年月', rangeTo: '至', periodBoth: '请选择项目周期的开始年月和结束年月', noProjectInPeriod: '该时间范围内没有项目', pj_start_month: '开始年月', pj_end_month: '结束年月', projectDeptHelp: '仅所选部门可见；不选则全公司可见。', projectOfOtherDept: '其他部门的项目', deptHelp: '合同只对所选部门的人员可见（管理员和“可查看所有合同和项目”的部门除外）。不选任何部门表示全公司可见。',
     tabUsers: '用户', tabRoles: '角色与权限', tabDepts: '部门', addRole: '新建角色', addDept: '新建部门', editDept: '编辑部门',
     rolesHelp: '勾选即生效。管理员角色固定拥有全部权限；用户管理、AI 设置和备份只有管理员可以操作。',
     adminOnlyHelp: '提示：可以新建如“审核员”（只复核）、“录入员”（只上传）等角色，再在“用户”标签里分配给对应人员。',
@@ -212,7 +212,7 @@ window.I18N = {
     f_warranty: 'Warranty', f_penalties: 'Penalties', f_key_clauses: 'Key clauses', f_type_specific: 'Type-specific', f_attachments: 'Annexes',
     f_summary_zh: 'Chinese summary', f_summary_en: 'English summary', f_scope_zh: 'Chinese scope', f_scope_en: 'English scope', f_contract_type: 'Type', f_risk_notes_zh: 'Points to check',
 
-    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', projectDeptHelp: 'Visible to the selected departments only; none = company-wide.', projectOfOtherDept: 'Project of another department', deptHelp: 'Only members of the selected departments can see this contract (admins and "see all" departments always can). Select none to make it company-wide.',
+    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', projectPeriod: 'Period', startMonth: 'Start month', endMonth: 'End month', rangeTo: 'to', periodBoth: 'Choose both the start and the end month', noProjectInPeriod: 'No projects in this period', pj_start_month: 'start month', pj_end_month: 'end month', projectDeptHelp: 'Visible to the selected departments only; none = company-wide.', projectOfOtherDept: 'Project of another department', deptHelp: 'Only members of the selected departments can see this contract (admins and "see all" departments always can). Select none to make it company-wide.',
     tabUsers: 'Users', tabRoles: 'Roles & permissions', tabDepts: 'Departments', addRole: 'New role', addDept: 'New department', editDept: 'Edit department',
     rolesHelp: 'Changes apply immediately. The admin role always has every permission; user management, AI settings and backups are admin-only.',
     adminOnlyHelp: 'Tip: create roles such as "Reviewer" (review only) or "Data entry" (upload only), then assign them on the Users tab.',

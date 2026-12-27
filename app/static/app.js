@@ -1042,6 +1042,25 @@ const BudgetBar = {
   </div>
   <span v-else class="muted">—</span>`,
 };
+// month range "YYYY-MM": one picker with two panels, two single pickers on phones
+const MonthRange = {
+  mixins: [mixin], props: { from: String, to: String }, emits: ['change'],
+  setup(props, { emit }) {
+    const y = new Date().getFullYear();
+    const shortcuts = [y + 1, y, y - 1, y - 2].map(n => ({ text: String(n), value: () => [new Date(n, 0, 1), new Date(n, 11, 1)] }));
+    const value = computed(() => (props.from && props.to ? [props.from, props.to] : null));
+    return { shortcuts, value, set: (a, b) => emit('change', a || '', b || '') };
+  },
+  template: `
+  <el-date-picker v-if="vw >= 760" type="monthrange" :model-value="value" @update:model-value="v => set(v && v[0], v && v[1])" value-format="YYYY-MM" format="YYYY-MM"
+    unlink-panels clearable :shortcuts="shortcuts" :range-separator="t('rangeTo')" :start-placeholder="t('startMonth')" :end-placeholder="t('endMonth')" />
+  <div v-else class="month-two">
+    <el-date-picker type="month" :model-value="from || null" @update:model-value="v => set(v, to)" value-format="YYYY-MM" format="YYYY-MM" clearable :placeholder="t('startMonth')" />
+    <span class="muted">{{ t('rangeTo') }}</span>
+    <el-date-picker type="month" :model-value="to || null" @update:model-value="v => set(from, v)" value-format="YYYY-MM" format="YYYY-MM" clearable :placeholder="t('endMonth')" />
+  </div>`,
+};
+function projectPeriod(p) { return p.start_month ? p.start_month + ' ' + t('rangeTo') + ' ' + p.end_month : ''; }
 // departments of a project: shown only where the company uses departments
 const ProjectDepts = {
   mixins: [mixin], props: { p: Object },
@@ -1050,10 +1069,11 @@ const ProjectDepts = {
     <span v-else class="muted small">{{ t('companyWide') }}</span></div>`,
 };
 const ProjectsView = {
-  mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts },
+  mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts, MonthRange },
   setup() {
     const rows = ref([]); const without = ref(0); const loading = ref(true); const q = ref('');
-    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [] });
+    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [], start_month: '', end_month: '' });
+    const span = reactive({ from: '', to: '' });
     const depts = ref([]);
     api('/api/departments').then(r => { depts.value = r; }).catch(() => {});
     async function load() {
@@ -1064,20 +1084,23 @@ const ProjectsView = {
     onMounted(load);
     const shown = computed(() => {
       const k = q.value.trim().toLowerCase();
-      return k ? rows.value.filter(p => (p.name + ' ' + (p.code || '') + ' ' + (p.note || '')).toLowerCase().includes(k)) : rows.value;
+      // period filter: projects whose period overlaps the chosen months; projects without a period are left out
+      return rows.value.filter(p => (!k || (p.name + ' ' + (p.code || '') + ' ' + (p.note || '')).toLowerCase().includes(k))
+        && (!(span.from || span.to) || (p.start_month && (!span.to || p.start_month <= span.to) && (!span.from || p.end_month >= span.from))));
     });
-    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '', budget: null, budget_currency: '',
+    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '', budget: null, budget_currency: '', start_month: '', end_month: '',
       department_ids: store.user.department_id ? [store.user.department_id] : [] }); dlg.value = true; }
     function openEdit(p) { Object.assign(form, { id: p.id, name: p.name, code: p.code || '', note: p.note || '', budget: p.budget, budget_currency: p.budget_currency || '',
-      department_ids: (p.departments || []).map(d => d.id) }); dlg.value = true; }
+      start_month: p.start_month || '', end_month: p.end_month || '', department_ids: (p.departments || []).map(d => d.id) }); dlg.value = true; }
     async function save() {
       if (!form.name.trim()) { ElMessage.error(t('projectNameNeeded')); return; }
+      if (!form.start_month !== !form.end_month) { ElMessage.error(t('periodBoth')); return; }
       const budget = num(form.budget);
       if (budget !== null && !form.budget_currency) { ElMessage.error(t('budgetCurrencyNeeded')); return; }
       busy.value = true;
       try {
         const body = { name: form.name, code: form.code, note: form.note, budget, budget_currency: budget === null ? null : form.budget_currency,
-          department_ids: form.department_ids };
+          department_ids: form.department_ids, start_month: form.start_month || null, end_month: form.end_month || null };
         if (form.id) await api('/api/projects/' + form.id, { method: 'PUT', json: body });
         else await api('/api/projects', { method: 'POST', json: body });
         dlg.value = false; ElMessage.success(t('saved')); load();
@@ -1102,7 +1125,7 @@ const ProjectsView = {
       catch (e) { ElMessage.error(e.message); }
       stBusy.value = false;
     }
-    return { depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
+    return { span, projectPeriod, depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
       stDlg, stRows, stBusy, openStages, moveStage, saveStages };
   },
   template: `
@@ -1114,12 +1137,14 @@ const ProjectsView = {
         <el-button v-if="can('project.manage')" type="primary" @click="openNew"><el-icon><Plus /></el-icon>{{ t('newProject') }}</el-button>
       </div>
     </div>
-    <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input></div>
+    <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
+      <div class="period-filter"><span class="muted">{{ t('projectPeriod') }}</span><MonthRange :from="span.from" :to="span.to" @change="(a, b) => { span.from = a; span.to = b; }" /></div></div>
     <div class="panel" v-loading="loading">
       <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" row-class-name="click">
         <el-table-column :label="t('project')" min-width="180">
           <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a>
             <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div>
+            <div v-if="row.start_month" class="small num">{{ projectPeriod(row) }}</div>
             <ProjectDepts v-if="depts.length" :p="row" />
             <BudgetBar v-if="vw < 900 && row.budget" :p="row" class="mt-xs" /></template></el-table-column>
         <el-table-column :label="t('contractCount')" :width="lang === 'en' ? 100 : 80" align="right">
@@ -1147,13 +1172,14 @@ const ProjectsView = {
             </template>
           </template></el-table-column>
       </el-table>
-      <el-empty v-else-if="!loading" :description="q ? t('noMatch') : t('noProjects')" />
+      <el-empty v-else-if="!loading" :description="q ? t('noMatch') : span.from || span.to ? t('noProjectInPeriod') : t('noProjects')" />
     </div>
     <p v-if="without" class="note mt-s"><a href="#" @click.prevent="go('list', null, { project: 'none' })">{{ t('withoutProject', { n: without }) }}</a></p>
     <el-dialog v-model="dlg" :title="form.id ? t('editProject') : t('newProject')" width="460px">
       <el-form label-width="96px" label-position="left" @submit.prevent="save">
         <el-form-item :label="t('projectName')" required><el-input v-model="form.name" maxlength="100" /></el-form-item>
         <el-form-item :label="t('projectCode')"><el-input v-model="form.code" maxlength="50" :placeholder="t('optional')" /></el-form-item>
+        <el-form-item :label="t('projectPeriod')"><MonthRange :from="form.start_month" :to="form.end_month" @change="(a, b) => { form.start_month = a; form.end_month = b; }" /></el-form-item>
         <el-form-item v-if="depts.length" :label="t('department')"><el-select v-model="form.department_ids" multiple :placeholder="t('companyWide')" style="width:100%">
           <el-option v-for="d in depts" :key="d.id" :value="d.id" :label="d.name" /></el-select>
           <div class="muted small">{{ t('projectDeptHelp') }}</div></el-form-item>
@@ -1218,13 +1244,14 @@ const ProjectArchiveView = {
       try { await api('/api/project-files/' + f.id, { method: 'DELETE' }); files.value = files.value.filter(x => x.id !== f.id); ElMessage.success(t('deleted')); }
       catch (e) { ElMessage.error(e.message); }
     }
-    return { depts, p, stages, files, loading, cur, shown, curName, count, ups, beforeUpload, onProgress, onUploaded, onUploadError, remove, fileSize, go };
+    return { projectPeriod, depts, p, stages, files, loading, cur, shown, curName, count, ups, beforeUpload, onProgress, onUploaded, onUploadError, remove, fileSize, go };
   },
   template: `
   <div v-loading="loading">
     <div class="ph">
       <div><el-button link @click="go('projects')"><el-icon><ArrowLeft /></el-icon>{{ t('navProjects') }}</el-button>
         <h1>{{ p ? p.name : '' }}</h1><div class="sub" v-if="p && (p.code || p.note)">{{ [p.code, p.note].filter(Boolean).join(' · ') }}</div>
+        <div v-if="p && p.start_month" class="small">{{ t('projectPeriod') }}：<span class="num">{{ projectPeriod(p) }}</span></div>
         <ProjectDepts v-if="p && depts.length" :p="p" /></div>
       <div class="actions"><el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
     </div>

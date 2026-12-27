@@ -457,3 +457,8 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .budget-form { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; width: 100%; }
 
 .proj-depts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; color: var(--ink-3); }
+
+.period-filter { display: flex; align-items: center; gap: 8px; }
+.period-filter > .muted { white-space: nowrap; }
+.month-two { display: flex; align-items: center; gap: 6px; width: 100%; }
+.month-two .el-date-editor { flex: 1; min-width: 0; width: auto; }

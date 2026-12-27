@@ -413,9 +413,18 @@ def step_project_departments(c):
     c.execute("CREATE INDEX IF NOT EXISTS idx_pd_dept ON project_departments(department_id)")
 
 
+# ---------------------------------------------------------------- step 13
+# Period of a project by month, "YYYY-MM"; both or none.
+def step_project_period(c):
+    cols = _columns(c, "projects")
+    for name in ("start_month", "end_month"):
+        if name not in cols:
+            c.execute(f"ALTER TABLE projects ADD COLUMN {name} TEXT")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
               step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
-              step_project_departments]
+              step_project_departments, step_project_period]
 LATEST = len(MIGRATIONS)
 
 
