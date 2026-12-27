@@ -30,6 +30,8 @@
   --el-font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
+/* light only: pdf_viewer.css, loaded later, sets :root to "light dark", which turns inputs and scroll bars dark */
+html:root { color-scheme: only light; }
 html, body { margin: 0; }
 body { font-family: var(--el-font-family); font-size: 14px; line-height: 1.5; color: var(--ink); background: var(--paper); }
 a { color: var(--el-color-primary-dark-2); text-decoration: none; }
@@ -489,7 +491,7 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .pdfv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 5px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .pdfv-group { display: inline-flex; align-items: center; gap: 6px; }
 .pdfv-group .el-button + .el-button { margin-left: 0; }
-.pdfv-page { width: 38px; height: 24px; text-align: center; font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 4px; }
+.pdfv-page { width: 38px; height: 24px; text-align: center; font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 4px; }
 .pdfv-page:focus { outline: none; border-color: var(--sea); }
 .pdfv-scale { min-width: 36px; text-align: center; }
 .pdfv-find { flex: 1 1 170px; }
