@@ -360,8 +360,71 @@ def step_dept_modules(c):
         c.execute("ALTER TABLE departments ADD COLUMN modules_off TEXT")   # JSON list of module keys, NULL = none
 
 
+# ---------------------------------------------------------------- step 9
+# Project archive by stage: one stage list for all projects (administrators maintain it), and archived files per
+# project and stage. Contracts are not involved.
+def step_project_stages(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS project_stages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        sort INTEGER NOT NULL DEFAULT 0)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS project_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        stage_id INTEGER NOT NULL REFERENCES project_stages(id),
+        file_name TEXT NOT NULL,
+        stored_name TEXT NOT NULL,
+        size INTEGER,
+        uploaded_by TEXT,
+        uploaded_at TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id, stage_id)")
+    if not c.execute("SELECT 1 FROM project_stages").fetchone():
+        for i, name in enumerate(["立项", "询价采购", "上会审批", "合同签订", "项目实施", "验收", "结算"]):
+            c.execute("INSERT INTO project_stages (name, sort) VALUES (?,?)", (name, i))
+
+
+# ---------------------------------------------------------------- step 10
+# Project budget, compared with the amounts paid in the same currency.
+def step_project_budget(c):
+    cols = _columns(c, "projects")
+    if "budget" not in cols:
+        c.execute("ALTER TABLE projects ADD COLUMN budget REAL")            # NULL = no budget
+    if "budget_currency" not in cols:
+        c.execute("ALTER TABLE projects ADD COLUMN budget_currency TEXT")
+
+
+# ---------------------------------------------------------------- step 11
+# First signing or renewal, and which renewal it is.
+def step_signing_kind(c):
+    cols = _columns(c, "contracts")
+    if "signing_kind" not in cols:
+        c.execute("ALTER TABLE contracts ADD COLUMN signing_kind TEXT")     # new / renewal / NULL = not known
+    if "renewal_no" not in cols:
+        c.execute("ALTER TABLE contracts ADD COLUMN renewal_no INTEGER")    # 1 = first renewal
+
+
+# ---------------------------------------------------------------- step 12
+# Departments of a project, same rule as contracts: none = company-wide. Existing projects stay company-wide.
+def step_project_departments(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS project_departments (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+        PRIMARY KEY (project_id, department_id))""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_pd_dept ON project_departments(department_id)")
+
+
+# ---------------------------------------------------------------- step 13
+# Period of a project by month, "YYYY-MM"; both or none.
+def step_project_period(c):
+    cols = _columns(c, "projects")
+    for name in ("start_month", "end_month"):
+        if name not in cols:
+            c.execute(f"ALTER TABLE projects ADD COLUMN {name} TEXT")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security, step_dept_modules]
+              step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
+              step_project_departments, step_project_period]
 LATEST = len(MIGRATIONS)
 
 

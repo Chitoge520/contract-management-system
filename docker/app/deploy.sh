@@ -60,9 +60,11 @@ rollback() {
   (cd "$DIR" && docker compose down) || true
   if [ -n "$backup" ] && [ -f "$backup" ]; then
     mv "$DIR/data" "$DIR/data.failed_$STAMP"
-    mkdir -p "$DIR/data"
-    tar -xzf "$backup" -C "$DIR" data
-    chmod 700 "$DIR/data"
+    if ! python3 "$DIR/backup_files.py" restore "$backup" "$HOME/backups/$APP/files" "$DIR/data" \
+         --reuse "$DIR/data.failed_$STAMP"; then
+      mv "$DIR/data.failed_$STAMP" "$DIR/data"
+      die "备份无法恢复，数据保持原样，程序已停止：$backup"
+    fi
     echo "    数据已恢复为更新前的备份：$backup（失败时的数据保留在 data.failed_$STAMP）"
   fi
   if [ -n "$prev" ]; then
@@ -155,7 +157,7 @@ chmod 700 "$DIR" "$DIR/data"
 if [ "$(stat -c %u "$DIR/data")" != 1000 ]; then   # the program runs as uid 1000 inside the container
   docker run --rm --user 0 --entrypoint chown -v "$DIR/data:/d" "$APP:$VERSION" -R 1000:1000 /d
 fi
-cp "$REL/docker-compose.yml" "$REL/backup.sh" "$REL/restore-check.sh" "$REL/deploy.sh" "$REL/nginx-site.conf" \
+cp "$REL/docker-compose.yml" "$REL/backup.sh" "$REL/backup_files.py" "$REL/restore-check.sh" "$REL/deploy.sh" "$REL/nginx-site.conf" \
    "$REL/nginx-proxy.conf" "$REL/README-docker.md" "$DIR/"
 env_set SERVER_NAME "$SERVER_NAME"
 [ -n "$(env_get APP_PORT)" ] || env_set APP_PORT 8100

@@ -18,6 +18,11 @@ services:
       - "127.0.0.1:${APP_PORT:-8100}:8000"
     volumes:
       - ./data:/app/data           # database, original contracts, payment proofs, settings, secret key
+    # The server has no DNS for outside names. Addresses of the AI service (Tencent Cloud TokenHub), looked up
+    # 2026-12-24; if the AI stops connecting, look them up again: nslookup tokenhub.tencentmaas.com
+    extra_hosts:
+      - "tokenhub.tencentmaas.com:43.173.152.100"
+      - "tokenhub.tencentmaas.com:43.156.222.121"
     read_only: true                # the program can only write to its data folder and /tmp
     tmpfs:
       - /tmp:size=512m

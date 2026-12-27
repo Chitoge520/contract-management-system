@@ -143,10 +143,15 @@ def _ids_sql(ids):
     return ("(" + ",".join("?" * len(ids)) + ")", ids) if ids else ("(-1)", [])
 
 
-def tool_search_contracts(ids, query="", contract_type=None, party=None, year=None, project=None, limit=20):
+def _projects_cond(projects):
+    """Projects of other departments are left out (projects: ids the user may see, None = all)."""
+    return "" if projects is None else f" AND projects.id IN ({','.join(str(int(i)) for i in projects) or '-1'})"
+
+
+def tool_search_contracts(ids, query="", contract_type=None, party=None, year=None, project=None, limit=20, projects=None):
     marks, args = _ids_sql(ids)
     sql = (f"SELECT contracts.*, projects.name project_name, projects.code project_code FROM contracts "
-           f"LEFT JOIN projects ON projects.id=contracts.project_id WHERE contracts.id IN {marks}")
+           f"LEFT JOIN projects ON projects.id=contracts.project_id{_projects_cond(projects)} WHERE contracts.id IN {marks}")
     if project:
         sql += " AND lower(coalesce(projects.name,'')||' '||coalesce(projects.code,'')) LIKE ?"
         args.append(f"%{str(project).lower()}%")
@@ -168,6 +173,7 @@ def tool_search_contracts(ids, query="", contract_type=None, party=None, year=No
     return [{"id": r["id"], "contract_no": r["contract_no"], "project": r["project_name"], "title": r["title"], "title_zh": r["title_zh"],
              "party_a": r["party_a"], "party_b": r["party_b"], "type": r["contract_type"],
              "total_amount": r["total_amount"], "currency": r["currency"], "signing_date": r["signing_date"],
+             "service_period": [r["start_date"], r["end_date"]], "signing_kind": r["signing_kind"], "renewal_no": r["renewal_no"],
              "review_status": "confirmed by a human reviewer" if r["status"] == "confirmed" else "AI-extracted, not yet reviewed",
              "contract_status": r["lifecycle_status"]} for r in rows]
 
@@ -179,14 +185,14 @@ SECTION_KEYS = {"basic": ["contract_type", "basic"], "summary": ["summary_zh", "
                 "risk_notes": ["risk_notes_zh"]}
 
 
-def tool_get_contract(ids, contract_id, sections=None):
+def tool_get_contract(ids, contract_id, sections=None, projects=None):
     contract_id = int(contract_id)
     if contract_id not in ids:
         return {"error": "Contract not found or not accessible"}
     r = db.q("SELECT * FROM contracts WHERE id=?", (contract_id,), one=True)
     data = json.loads(r["data_json"]) if r.get("data_json") else {}
     keys = [k for s in (sections or SECTION_KEYS) for k in SECTION_KEYS.get(s, [])]
-    proj = db.q("SELECT name FROM projects WHERE id=?", (r["project_id"],), one=True) if r.get("project_id") else None
+    proj = db.q("SELECT name FROM projects WHERE id=?" + _projects_cond(projects), (r["project_id"],), one=True) if r.get("project_id") else None
     out = {"id": r["id"], "contract_no": r["contract_no"], "project": proj and proj["name"], "file_name": r["file_name"], "pages": r["page_count"],
            "review_status": "confirmed by a human reviewer" if r["status"] == "confirmed" else "AI-extracted, not yet reviewed",
            "contract_status": r["lifecycle_status"], "notes": r["notes"]}
@@ -309,13 +315,16 @@ def _strip_projects(result):
     return result
 
 
-def run_tool(ids, name, args, perms=None):
-    """Run one tool call of the model. `perms` limits it to what the person may see (None = everything, for tests)."""
+def run_tool(ids, name, args, perms=None, projects=None):
+    """Run one tool call of the model. `perms` and `projects` (ids) limit it to what the person may see
+    (None = everything, for tests)."""
     allowed = {t["function"]["name"] for t in tools_for(perms)} if perms is not None else set(TOOL_FUNCS)
     fn = TOOL_FUNCS.get(name)
     if not fn or name not in allowed:
         return {"error": f"tool {name} is not available to this user"}
-    args = {k: v for k, v in (args or {}).items() if v not in (None, "")}
+    args = {k: v for k, v in (args or {}).items() if v not in (None, "") and k != "projects"}
+    if name in ("search_contracts", "get_contract"):
+        args["projects"] = projects
     no_projects = perms is not None and "module.projects" not in perms
     if no_projects:
         args.pop("project", None)
@@ -457,7 +466,7 @@ def answer(user, conv, question, cancel):
                     args = json.loads(c["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = {}
-                result = run_tool(ids, c["name"], args, perms)
+                result = run_tool(ids, c["name"], args, perms, access.project_ids(user))
                 step = step_label(c["name"], args, result)
                 steps.append(step)
                 yield {"type": "step", "step": step}

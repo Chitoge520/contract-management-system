@@ -45,7 +45,8 @@
 - 状态和日志：`cd ~/apps/contract-register && docker compose ps`，`docker compose logs -f --tail 100`；或在 Portainer 里看（只看日志、启停，不在 Portainer 里改配置）。
 - 立即备份：`bash ~/apps/contract-register/backup.sh`
 - 恢复演练（上线前一次，以后每季度一次）：`bash ~/apps/contract-register/restore-check.sh`。在临时容器里用最新备份启动，检查数据库完整、能登录，然后自动删除，不影响正在运行的系统。
-- 异地备份：每周把 `~/backups/contract-register/` 里最新的一个文件拷到另一台服务器或共享存储。备份里有密码哈希和密钥，按机密文件保管，不发聊天工具。
+- 备份方式（增量）：每次备份生成一个小的压缩包（数据库、设置、配置和文件清单）；上传的文件单独存放在 `~/backups/contract-register/files/`，相同内容只存一份，每天只复制新增的文件。程序中已删除的文件，在保留期（14 天）内的备份里仍可恢复，之后自动清理。
+- 异地备份：每周把 `~/backups/contract-register/` 里最新的压缩包**连同 `files/` 目录**拷到另一台服务器或共享存储（`rsync -a`），缺少 `files/` 时无法恢复上传的文件。备份里有密码哈希和密钥，按机密文件保管，不发聊天工具。
 
 ## 从备份恢复
 
@@ -53,10 +54,11 @@
 cd ~/apps/contract-register
 docker compose down
 mv data data.old_$(date +%Y%m%d)
-tar -xzf ~/backups/contract-register/<备份文件>.tar.gz data
-chmod 700 data
+python3 backup_files.py restore ~/backups/contract-register/<备份文件>.tar.gz ~/backups/contract-register/files data
 docker compose up -d
 ```
+
+恢复时逐个核对文件的 SHA256，缺少或损坏会停止并提示。2026-12-24 以前的完整备份包用同一条命令恢复。
 
 `data/secret.key` 必须和数据库一起恢复：设置里保存的 API Key 是用它加密的。
 

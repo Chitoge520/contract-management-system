@@ -43,7 +43,7 @@ $h1 = Sha "$out\contract-register-$version.tar"
 $h2 = Sha "$out\nginx-image.tar"
 
 Write-Host "==> deploy files"
-foreach ($f in 'docker-compose.yml','deploy.sh','backup.sh','restore-check.sh','nginx-site.conf','nginx-proxy.conf') {
+foreach ($f in 'docker-compose.yml','deploy.sh','backup.sh','backup_files.py','restore-check.sh','nginx-site.conf','nginx-proxy.conf') {
   Write-Lf "$out\$f" (Get-Content -Raw -Encoding UTF8 "docker\app\$f")
 }
 Write-Lf "$out\README-docker.md" (Get-Content -Raw -Encoding UTF8 "docker\README-docker.md")
