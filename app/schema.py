@@ -403,8 +403,19 @@ def step_signing_kind(c):
         c.execute("ALTER TABLE contracts ADD COLUMN renewal_no INTEGER")    # 1 = first renewal
 
 
+# ---------------------------------------------------------------- step 12
+# Departments of a project, same rule as contracts: none = company-wide. Existing projects stay company-wide.
+def step_project_departments(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS project_departments (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+        PRIMARY KEY (project_id, department_id))""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_pd_dept ON project_departments(department_id)")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
-              step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind]
+              step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
+              step_project_departments]
 LATEST = len(MIGRATIONS)
 
 

@@ -1,10 +1,12 @@
-"""Departments, positions and who may see which contract.
+"""Departments, positions and who may see which contract and which project.
 
 Rules
 - Admins, and members of a department marked "see all contracts", see every contract.
 - A contract assigned to one or more departments is visible to members of those departments.
 - A contract with no department is company-wide: everyone can see it.
 - New uploads default to the uploader's department.
+- Projects (with their budget and archived files) follow the same rules through project_departments. Contract and project
+  are checked separately: seeing a project does not open its contracts, and the other way round.
 """
 from fastapi import HTTPException
 
@@ -81,3 +83,48 @@ def assign_default(cid, user):
 def require_view(user, cid):
     if not can_view(user, cid):
         raise HTTPException(404, "Contract not found")
+
+
+# ---------------- projects ----------------
+def projects_sql(user, alias="projects"):
+    """SQL condition limiting a query on the projects table to what this user may see. No arguments: the only value
+    is the department id, an integer."""
+    if sees_all(user):
+        return "1=1"
+    did = int(user.get("department_id") or -1)
+    return (f"(NOT EXISTS (SELECT 1 FROM project_departments pd WHERE pd.project_id={alias}.id)"
+            f" OR EXISTS (SELECT 1 FROM project_departments pd WHERE pd.project_id={alias}.id AND pd.department_id={did}))")
+
+
+def project_ids(user):
+    return {r["id"] for r in db.q(f"SELECT id FROM projects WHERE {projects_sql(user)}")}
+
+
+def project_departments(pid=None):
+    """{project_id: [{"id","name"}...]} for one project or all."""
+    out = {}
+    for r in db.q("SELECT pd.project_id pid, d.id, d.name FROM project_departments pd JOIN departments d ON d.id=pd.department_id "
+                  + ("WHERE pd.project_id=? " if pid else "") + "ORDER BY d.name", (pid,) if pid else ()):
+        out.setdefault(r["pid"], []).append({"id": r["id"], "name": r["name"]})
+    return out
+
+
+def check_project_departments(user, raw):
+    """Department ids from a request. People limited to their department must keep it, or they would lose the project."""
+    try:
+        ids = sorted({int(x) for x in raw or []})
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Invalid department")
+    for d in ids:
+        if not department(d):
+            raise HTTPException(400, f"Department {d} not found")
+    if ids and not sees_all(user) and user.get("department_id") not in ids:
+        raise HTTPException(400, "所属部门须包含您所在的部门 / The departments must include your own")
+    return ids
+
+
+def set_project_departments(pid, ids):
+    with db._lock, db.connect() as c:
+        c.execute("DELETE FROM project_departments WHERE project_id=?", (pid,))
+        c.executemany("INSERT INTO project_departments (project_id, department_id) VALUES (?,?)", [(pid, d) for d in ids])
+        c.commit()

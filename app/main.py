@@ -56,7 +56,7 @@ async def _request_guard(request: Request, call_next):
             big = multipart and ARCHIVE_UPLOAD.match(path)
             if big:   # the body is received before the endpoint's own permission check: check here first
                 try:
-                    archive_user(projects_user(current_user(request)))
+                    _project(int(path.split("/")[3]), archive_user(projects_user(current_user(request))))
                 except HTTPException as e:
                     async for _ in request.stream():   # read and discard, otherwise nginx reports 502 instead
                         pass
@@ -574,6 +574,12 @@ def delete_department(did: int, user=Depends(admin)):
     if orphaned:
         raise HTTPException(400, f"有 {len(orphaned)} 份合同只属于这个部门，删除后会变成全公司可见，请先调整这些合同的部门 / "
                                  f"{len(orphaned)} contracts belong only to this department; reassign them first")
+    alone = db.q("SELECT project_id FROM project_departments WHERE department_id=? AND project_id NOT IN "
+                 "(SELECT project_id FROM project_departments WHERE department_id<>?)", (did, did))
+    if alone:
+        raise HTTPException(400, f"有 {len(alone)} 个项目只属于这个部门，删除后会变成全公司可见，请先调整这些项目的部门 / "
+                                 f"{len(alone)} projects belong only to this department; reassign them first")
+    db.ex("DELETE FROM project_departments WHERE department_id=?", (did,))
     db.ex("DELETE FROM contract_departments WHERE department_id=?", (did,))
     db.ex("DELETE FROM departments WHERE id=?", (did,))
     auth.log(user, "dept_delete", detail={"name": d["name"]})
@@ -733,12 +739,16 @@ def _contract_filter(user, q="", type="", party="", status="", lifecycle="", yea
     elif project:
         if not str(project).isdigit():
             raise HTTPException(400, "Invalid project")
-        sql += " AND contracts.project_id=?"
+        sql += (" AND contracts.project_id=? AND EXISTS (SELECT 1 FROM projects WHERE projects.id=contracts.project_id "
+                f"AND {access.projects_sql(user)})")
         args.append(int(project))
     return sql, args
 
 
-PROJECT_NAME_SQL = "(SELECT name FROM projects WHERE projects.id=contracts.project_id) AS project_name"
+def _project_name_sql(user, alias="contracts"):
+    """Project name of a contract, NULL if the project belongs to other departments."""
+    return (f"(SELECT name FROM projects WHERE projects.id={alias}.project_id AND {access.projects_sql(user)}) "
+            "AS project_name")
 
 
 CONTRACT_ORDER = f" ORDER BY {YEAR_SQL} DESC, contracts.id DESC"
@@ -751,7 +761,7 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
     without it, the whole list (used by the AI assistant's contract picker)."""
     can_projects, can_payments = _has(user, "module.projects"), _has(user, "module.payments")
     where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing)
-    sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {PROJECT_NAME_SQL} FROM contracts WHERE {where}{CONTRACT_ORDER}"
+    sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {_project_name_sql(user)} FROM contracts WHERE {where}{CONTRACT_ORDER}"
     total = None
     if page_size > 0:
         page_size = min(page_size, 200)
@@ -768,6 +778,8 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
         row = _list_row(r)
         row["departments"] = depts.get(r["id"], [])
         row["payments"] = pays.get(r["id"])
+        if not row.get("project_name"):
+            row["project_id"] = None
         if not can_projects:
             row.pop("project_name", None)
             row.pop("project_id", None)
@@ -822,9 +834,13 @@ def get_contract(cid: int, user=Depends(current_user)):
     row["data"] = data
     row["departments"] = access.departments_of(cid)
     p = db.q("SELECT id, name, code FROM projects WHERE id=?", (row.get("project_id"),), one=True) if row.get("project_id") else None
+    row["project_hidden"] = False
+    if p and p["id"] not in access.project_ids(user):   # a project of other departments: only say that there is one
+        p, row["project_id"], row["project_hidden"] = None, None, True
     row["project"] = p
     if not _has(user, "module.projects"):
         row["project"] = row["project_id"] = None
+        row["project_hidden"] = False
     return row
 
 
@@ -944,7 +960,7 @@ def stats(user=Depends(current_user)):
 
 
 # ================= projects =================
-def _project_body(body, current=None):
+def _project_body(user, body, current=None):
     name = (body.get("name") if "name" in body else (current or {}).get("name") or "")
     name = (name or "").strip()
     if not name:
@@ -952,6 +968,9 @@ def _project_body(body, current=None):
     if len(name) > 100:
         raise HTTPException(400, "项目名称最多 100 字 / Project name: at most 100 characters")
     dup = db.q("SELECT id FROM projects WHERE lower(name)=lower(?)", (name,), one=True)
+    if dup and dup["id"] not in access.project_ids(user):
+        raise HTTPException(400, "其他部门已有同名项目，请更换名称或联系管理员 / "
+                                 "Another department has a project with this name; use a different name or contact the administrator")
     if dup and (not current or dup["id"] != current["id"]):
         raise HTTPException(400, "已有同名项目 / A project with this name already exists")
     code = (body.get("code") if "code" in body else (current or {}).get("code")) or None
@@ -993,16 +1012,17 @@ def _project_spent(user):
     return out
 
 
-def _project(pid):
-    p = db.q("SELECT * FROM projects WHERE id=?", (pid,), one=True)
+def _project(pid, user):
+    """The project with its departments, if this user may see it."""
+    p = db.q(f"SELECT * FROM projects WHERE id=? AND {access.projects_sql(user)}", (pid,), one=True)
     if not p:
-        raise HTTPException(404, "Project not found")
-    return p
+        raise HTTPException(404, "项目不存在或无权查看 / Project not found")
+    return dict(p, departments=access.project_departments(pid).get(pid, []))
 
 
 @app.get("/api/projects")
 def list_projects(user=Depends(projects_user)):
-    """Every project, with figures over the contracts this user may see: contracts, contract value per currency,
+    """Every project this user may see, with figures over the contracts this user may see: contracts, contract value per currency,
     payment progress (complete payments / nodes) and overdue nodes."""
     cond, args = access.visible_sql(user, "contracts")
     ok = payments.paid_sql("p")
@@ -1018,10 +1038,11 @@ def list_projects(user=Depends(projects_user)):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
     archived = archive.counts()
+    depts = access.project_departments()
     spent = _project_spent(user)
-    for p in db.q("SELECT * FROM projects ORDER BY name COLLATE NOCASE"):
+    for p in db.q(f"SELECT * FROM projects WHERE {access.projects_sql(user)} ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
-        out.append(dict(p, contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
+        out.append(dict(p, departments=depts.get(p["id"], []), contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
                         overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
                         spent=None if spent is None else spent.get(p["id"], [])))
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"]
@@ -1030,31 +1051,44 @@ def list_projects(user=Depends(projects_user)):
 
 @app.post("/api/projects")
 def add_project(body: dict = Body(...), user=Depends(require("project.manage"))):
-    name, code, note = _project_body(body)
+    name, code, note = _project_body(user, body)
     budget, cur = _project_budget(body)
+    own = user.get("department_id")   # default as for contracts: the department of the person who creates it
+    ids = access.check_project_departments(user, body["department_ids"] if "department_ids" in body else [own] if own else [])
     pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, created_at, created_by) VALUES (?,?,?,?,?,?,?)",
                 (name, code, note, budget, cur, db.now(), _name(user)))
-    auth.log(user, "project_create", detail=dict({"name": name, "code": code}, **({"budget": budget, "currency": cur} if budget else {})))
-    return _project(pid)
+    access.set_project_departments(pid, ids)
+    p = _project(pid, user)
+    auth.log(user, "project_create", detail=dict({"name": name, "code": code, "departments": [d["name"] for d in p["departments"]]},
+                                                 **({"budget": budget, "currency": cur} if budget else {})))
+    return p
 
 
 @app.put("/api/projects/{pid}")
 def update_project(pid: int, body: dict = Body(...), user=Depends(require("project.manage"))):
-    p = _project(pid)
-    name, code, note = _project_body(body, p)
+    p = _project(pid, user)
+    name, code, note = _project_body(user, body, p)
     budget, cur = _project_budget(body, p)
+    before = [d["name"] for d in p["departments"]]
+    ids = access.check_project_departments(user, body["department_ids"]) if "department_ids" in body else None
     db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=? WHERE id=?",
           (name, code, note, budget, cur, pid))
+    if ids is not None:
+        access.set_project_departments(pid, ids)
+    new = _project(pid, user)
     changes = {k: [p[k], v] for k, v in (
         ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur)) if (p[k] or None) != v}
+    after = [d["name"] for d in new["departments"]]
+    if after != before:
+        changes["departments"] = [before, after]
     if changes:
         auth.log(user, "project_update", detail={"name": name, "changes": changes})
-    return _project(pid)
+    return new
 
 
 @app.delete("/api/projects/{pid}")
 def delete_project(pid: int, user=Depends(require("project.manage"))):
-    p = _project(pid)
+    p = _project(pid, user)
     nf = db.q("SELECT count(*) n FROM project_files WHERE project_id=?", (pid,), one=True)["n"]
     if nf:
         raise HTTPException(400, f"该项目的阶段归档中还有 {nf} 个文件，请先删除后再删除项目 / "
@@ -1089,7 +1123,7 @@ def save_stages(body: dict = Body(...), user=Depends(admin)):
 
 @app.get("/api/projects/{pid}/archive")
 def project_archive(pid: int, user=Depends(projects_user)):
-    p = _project(pid)
+    p = _project(pid, user)
     files = archive.files_for(pid)
     count = {}
     for f in files:
@@ -1101,7 +1135,7 @@ def project_archive(pid: int, user=Depends(projects_user)):
 
 @app.post("/api/projects/{pid}/stages/{sid}/files")
 def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...), user=Depends(archive_user)):
-    p = _project(pid)
+    p = _project(pid, user)
     s = archive.stage(sid)
     out = []
     for f in files:
@@ -1114,13 +1148,14 @@ def upload_project_files(pid: int, sid: int, files: List[UploadFile] = File(...)
 @app.get("/api/project-files/{fid}")
 def get_project_file(fid: int, download: int = 0, user=Depends(projects_user)):
     f = archive.get_file(fid)
+    project = _project(f["project_id"], user)   # 404 for projects of other departments
     path = archive.file_dir() / f["stored_name"]
     if not path.exists():
         raise HTTPException(404, "File not found")
     media = archive.media_type(f["stored_name"])
     headers = {"X-Content-Type-Options": "nosniff"}
     if download:
-        auth.log(user, "project_file_download", detail={"project": _project(f["project_id"])["name"], "file": f["file_name"]})
+        auth.log(user, "project_file_download", detail={"project": project["name"], "file": f["file_name"]})
     if download or media not in archive.INLINE_TYPES:
         return FileResponse(path, media_type=media or "application/octet-stream", filename=f["file_name"], headers=headers)
     headers["Content-Disposition"] = "inline; filename*=UTF-8''file" + path.suffix
@@ -1130,7 +1165,7 @@ def get_project_file(fid: int, download: int = 0, user=Depends(projects_user)):
 @app.delete("/api/project-files/{fid}")
 def delete_project_file(fid: int, user=Depends(archive_user)):
     f = archive.get_file(fid)
-    p = _project(f["project_id"])
+    p = _project(f["project_id"], user)
     s = archive.stage(f["stage_id"])
     archive.delete_file(fid)
     auth.log(user, "project_file_delete", detail={"project": p["name"], "stage": s["name"], "file": f["file_name"]})
@@ -1149,11 +1184,14 @@ def set_contract_project(cid: int, body: dict = Body(...), user=Depends(require(
             pid = int(pid)
         except (TypeError, ValueError):
             raise HTTPException(400, "Invalid project")
-        _project(pid)
+        _project(pid, user)
+    if row.get("project_id") and row["project_id"] not in access.project_ids(user):
+        raise HTTPException(403, "该合同已归入其他部门的项目，请联系管理员调整 / "
+                                 "This contract is in another department's project; contact the administrator")
     if pid != row.get("project_id"):
         old = db.q("SELECT name FROM projects WHERE id=?", (row.get("project_id"),), one=True) if row.get("project_id") else None
         db.ex("UPDATE contracts SET project_id=?, updated_at=?, updated_by=? WHERE id=?", (pid, db.now(), _name(user), cid))
-        new = _project(pid)["name"] if pid else None
+        new = _project(pid, user)["name"] if pid else None
         auth.log(user, "project", cid, {"old": old and old["name"], "new": new})
     return get_contract(cid, user)
 
@@ -1268,7 +1306,7 @@ def payment_contracts(status: str = "pending", q: str = "", year: str = "", proj
     total = db.q(f"SELECT count(*) n FROM ({grouped}) g WHERE {having}", gargs, one=True)["n"]
     page_size, page = min(max(page_size, 1), 100), max(page, 1)
     rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, c.party_b, c.currency, "
-                f"(SELECT name FROM projects WHERE projects.id=c.project_id) project_name FROM ({grouped}) g "
+                f"{_project_name_sql(user, 'c')} FROM ({grouped}) g "
                 f"JOIN contracts c ON c.id=g.contract_id WHERE {having} "
                 f"ORDER BY g.overdue > 0 DESC, g.next_due IS NULL, g.next_due, g.contract_id DESC LIMIT ? OFFSET ?",
                 gargs + [page_size, (page - 1) * page_size])
@@ -1356,7 +1394,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     else:
         where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
-    names = {p["id"]: p["name"] for p in db.q("SELECT id, name FROM projects")} if _has(user, "module.projects") else {}
+    names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} if _has(user, "module.projects") else {}
     auth.log(user, "export", detail={"contracts": len(rows)})
     wb = Workbook()
     head_font = Font(bold=True, color="FFFFFF")
