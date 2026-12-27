@@ -1045,7 +1045,9 @@ def list_projects(user=Depends(projects_user)):
         out.append(dict(p, departments=depts.get(p["id"], []), contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
                         overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
                         spent=None if spent is None else spent.get(p["id"], [])))
-    none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"]
+    # reminder about contracts without a project: only for people who can put them into one
+    none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"] \
+        if _has(user, "contract.edit") else 0
     return {"projects": out, "without_project": none}
 
 
