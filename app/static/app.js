@@ -1413,9 +1413,119 @@ const ProjectArchiveView = {
   </div>`,
 };
 
+// ---------- PDF viewer (PDF.js, served from /static/vendor/pdfjs) ----------
+const PDFJS = '/static/vendor/pdfjs/';
+let pdfjsReady = null;
+function loadPdfjs() {
+  if (!pdfjsReady) {
+    pdfjsReady = (async () => {
+      const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = PDFJS + 'pdf_viewer.css'; document.head.appendChild(css);
+      const lib = await import(PDFJS + 'pdf.min.mjs');
+      globalThis.pdfjsLib = lib;   // pdf_viewer.mjs reads it
+      lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+      return { lib, ui: await import(PDFJS + 'pdf_viewer.mjs') };
+    })();
+    pdfjsReady.catch(() => { pdfjsReady = null; });
+  }
+  return pdfjsReady;
+}
+const PdfViewer = {
+  mixins: [mixin], props: { url: String, page: Number, jump: Number },   // jump changes with every "go to page"
+  setup(props) {
+    const box = ref(null); const pagesEl = ref(null);
+    const total = ref(0); const cur = ref(1); const scale = ref(100); const loading = ref(true);
+    const native = ref(false);   // the browser is too old for PDF.js: use its own viewer
+    const error = ref(''); const q = ref(''); const found = ref(null);
+    let task = null, viewer = null, bus = null, ro = null, gone = false, fit = true, width = 0;
+    async function open() {
+      let js;
+      try { js = await loadPdfjs(); } catch (e) { console.warn('PDF.js', e); native.value = true; loading.value = false; return; }
+      if (gone) return;
+      try {
+        task = js.lib.getDocument({ url: props.url, cMapUrl: PDFJS + 'cmaps/', cMapPacked: true, standardFontDataUrl: PDFJS + 'standard_fonts/',
+          wasmUrl: PDFJS + 'wasm/', useWasm: false });
+        const doc = await task.promise;
+        if (gone) return;
+        bus = new js.ui.EventBus();
+        const links = new js.ui.PDFLinkService({ eventBus: bus, externalLinkTarget: js.ui.LinkTarget.BLANK });
+        const finder = new js.ui.PDFFindController({ eventBus: bus, linkService: links });
+        viewer = new js.ui.PDFViewer({ container: box.value, viewer: pagesEl.value, eventBus: bus, linkService: links, findController: finder,
+          annotationMode: js.lib.AnnotationMode.ENABLE, annotationEditorMode: js.lib.AnnotationEditorType.DISABLE, removePageBorders: true });
+        links.setViewer(viewer);
+        bus.on('pagesinit', () => { viewer.currentScaleValue = 'page-width'; loading.value = false; toPage(props.page); });
+        bus.on('pagechanging', e => { cur.value = e.pageNumber; });
+        bus.on('scalechanging', e => { scale.value = Math.round(e.scale * 100); });
+        const count = e => { found.value = e.matchesCount || null; };
+        bus.on('updatefindmatchescount', count); bus.on('updatefindcontrolstate', count);
+        total.value = doc.numPages;
+        viewer.setDocument(doc); links.setDocument(doc);
+        // keep the page at the width of the panel while that is what the person chose
+        ro = new ResizeObserver(() => {
+          const w = box.value ? box.value.clientWidth : 0;
+          if (w && w !== width && viewer.pagesCount) { width = w; if (fit) viewer.currentScaleValue = 'page-width'; else viewer.update(); }
+        });
+        ro.observe(box.value);
+      } catch (e) {
+        if (gone) return;
+        console.warn('PDF', e); loading.value = false;
+        error.value = e && e.name === 'PasswordException' ? t('pdfPassword') : t('pdfFailed');
+      }
+    }
+    function toPage(n) {
+      if (!viewer || !viewer.pagesCount) return;
+      viewer.scrollPageIntoView({ pageNumber: Math.min(Math.max(Number(n) || 1, 1), total.value) });
+    }
+    function zoom(d) { fit = false; if (d > 0) viewer.increaseScale(); else viewer.decreaseScale(); }
+    function fitWidth() { fit = true; viewer.currentScaleValue = 'page-width'; }
+    function search(again, back) {
+      if (!bus) return;
+      if (!q.value.trim()) { found.value = null; bus.dispatch('findbarclose', {}); return; }
+      bus.dispatch('find', { source: null, type: again ? 'again' : '', query: q.value.trim(), caseSensitive: false, entireWord: false,
+        highlightAll: true, findPrevious: !!back, matchDiacritics: false });
+    }
+    let last = '';
+    function onEnter(e) { const same = q.value.trim() === last; last = q.value.trim(); search(same, e.shiftKey); }
+    watch(q, v => { if (!v) { last = ''; search(); } });
+    watch(() => props.jump, () => toPage(props.page));
+    onMounted(open);
+    onBeforeUnmount(() => { gone = true; if (ro) ro.disconnect(); if (viewer) viewer.setDocument(null); if (task) task.destroy(); });
+    return { box, pagesEl, total, cur, scale, loading, native, error, q, found, toPage, zoom, fitWidth, search, onEnter };
+  },
+  template: `
+  <iframe v-if="native" :key="jump" :src="url + '#page=' + page + '&view=FitH'" title="PDF"></iframe>
+  <div v-else class="pdfv">
+    <div class="pdfv-bar">
+      <template v-if="total">
+        <span class="pdfv-group">
+          <el-button link size="small" :disabled="cur <= 1" @click="toPage(cur - 1)" :title="t('prevPage')" :aria-label="t('prevPage')"><el-icon><ArrowUp /></el-icon></el-button>
+          <el-button link size="small" :disabled="cur >= total" @click="toPage(cur + 1)" :title="t('nextPage')" :aria-label="t('nextPage')"><el-icon><ArrowDown /></el-icon></el-button>
+          <input class="pdfv-page num" type="text" inputmode="numeric" :value="cur" :aria-label="t('page')" @change="e => { toPage(e.target.value); e.target.value = cur; }"><span class="num muted">/ {{ total }}</span>
+        </span>
+        <span class="pdfv-group">
+          <el-button link size="small" @click="zoom(-1)" :title="t('zoomOut')" :aria-label="t('zoomOut')"><el-icon><ZoomOut /></el-icon></el-button>
+          <span class="num pdfv-scale">{{ scale }}%</span>
+          <el-button link size="small" @click="zoom(1)" :title="t('zoomIn')" :aria-label="t('zoomIn')"><el-icon><ZoomIn /></el-icon></el-button>
+          <el-button link size="small" type="primary" @click="fitWidth">{{ t('fitWidth') }}</el-button>
+        </span>
+        <span class="pdfv-group pdfv-find">
+          <el-input v-model="q" size="small" clearable :placeholder="t('pdfFind')" @keyup.enter="onEnter"><template #prefix><el-icon><Search /></el-icon></template></el-input>
+          <template v-if="q && found"><span class="num muted">{{ found.total ? found.current + ' / ' + found.total : t('pdfNoHit') }}</span>
+            <el-button link size="small" :disabled="!found.total" @click="search(true, true)" :title="t('pdfPrev')" :aria-label="t('pdfPrev')"><el-icon><ArrowUp /></el-icon></el-button>
+            <el-button link size="small" :disabled="!found.total" @click="search(true)" :title="t('pdfNext')" :aria-label="t('pdfNext')"><el-icon><ArrowDown /></el-icon></el-button></template>
+        </span>
+      </template>
+      <a class="pdfv-open" :href="url" target="_blank" rel="noopener">{{ t('openNewWindow') }}</a>
+    </div>
+    <div class="pdfv-body" v-loading="loading">
+      <div ref="box" class="pdfv-scroll" tabindex="0"><div ref="pagesEl" class="pdfViewer"></div></div>
+      <el-empty v-if="error" class="pdfv-error" :description="error" :image-size="60" />
+    </div>
+  </div>`,
+};
+
 // ---------- detail view ----------
 const DetailView = {
-  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput, HL },
+  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput, HL, PdfViewer },
   props: ['id'],
   setup(props) {
     const query = store.route.query || {};
@@ -1838,9 +1948,9 @@ const DetailView = {
       </div>
 
       <div class="pdf" v-show="showPdf" ref="pdfRef">
-        <div class="pdf-bar"><span>{{ isPdf ? t('pdfTitle') : t('textTitle') }} · p.{{ pdfPage }}</span>
+        <div class="pdf-bar"><span>{{ isPdf ? t('pdfTitle') : t('textTitle') + ' · p.' + pdfPage }}</span>
           <el-button link size="small" @click="showPdf = false"><el-icon><Close /></el-icon></el-button></div>
-        <iframe v-if="isPdf" :key="pdfKey" :src="'/api/contracts/' + c.id + '/file#page=' + pdfPage + '&view=FitH'" title="PDF"></iframe>
+        <PdfViewer v-if="isPdf" :key="c.id" :url="'/api/contracts/' + c.id + '/file'" :page="pdfPage" :jump="pdfKey" />
         <div v-else class="text-preview">
           <div class="tp-note muted small">{{ t('textPreviewNote') }}
             <a v-if="can('contract.download')" :href="'/api/contracts/' + c.id + '/file?download=1'">{{ t('downloadOriginal') }}</a></div>

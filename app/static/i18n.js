@@ -82,6 +82,8 @@ window.I18N = {
     f_summary_zh: '中文摘要', f_summary_en: '英文摘要', f_scope_zh: '中文范围', f_scope_en: '英文范围', f_contract_type: '合同类型', f_risk_notes_zh: '注意事项',
 
     remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门',
+    prevPage: '上一页', nextPage: '下一页', zoomIn: '放大', zoomOut: '缩小', fitWidth: '适合宽度', pdfFind: '在原件中查找', pdfNoHit: '无结果', pdfPrev: '上一处', pdfNext: '下一处',
+    openNewWindow: '新窗口打开', pdfPassword: '该 PDF 设有密码，无法预览', pdfFailed: '无法预览该文件，请在新窗口打开',
     navDashboard: '看板', dashSub: '数据截至 {d}', expireIn: '{n} 天内到期', expiredOpen: '已到期未办结', overBudgetProjects: '超预算项目',
     expiryTitle: '合同到期提醒', withinDays: '{n} 天内', expSoon: '即将到期', expExpired: '已到期', expNoEnd: '未填写结束日期',
     expiredDays: '已过期 {n} 天', daysLeft: '剩余 {n} 天', expToday: '今天到期', expNone: '暂无合同', shownOf: '显示 {a} / {b} 份',
@@ -218,6 +220,8 @@ window.I18N = {
     f_summary_zh: 'Chinese summary', f_summary_en: 'English summary', f_scope_zh: 'Chinese scope', f_scope_en: 'English scope', f_contract_type: 'Type', f_risk_notes_zh: 'Points to check',
 
     remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments',
+    prevPage: 'Previous page', nextPage: 'Next page', zoomIn: 'Zoom in', zoomOut: 'Zoom out', fitWidth: 'Fit width', pdfFind: 'Find in document', pdfNoHit: 'No matches', pdfPrev: 'Previous match', pdfNext: 'Next match',
+    openNewWindow: 'Open in new window', pdfPassword: 'This PDF is password-protected and cannot be previewed', pdfFailed: 'This file cannot be previewed; open it in a new window',
     navDashboard: 'Dashboard', dashSub: 'As of {d}', expireIn: 'Expiring in {n} days', expiredOpen: 'Expired, still open', overBudgetProjects: 'Over budget',
     expiryTitle: 'Contract expiry', withinDays: '{n} days', expSoon: 'Expiring', expExpired: 'Expired', expNoEnd: 'No end date',
     expiredDays: '{n} days ago', daysLeft: '{n} days left', expToday: 'Today', expNone: 'No contracts', shownOf: '{a} of {b} shown',
