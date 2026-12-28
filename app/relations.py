@@ -1,6 +1,7 @@
 """Links between contracts: a contract renews an earlier one, or is a supplementary agreement to a main contract.
 contracts.relation = renewal / supplement, contracts.parent_id = the earlier or main contract."""
 import json
+from datetime import date
 
 from fastapi import HTTPException
 
@@ -91,3 +92,50 @@ def family(user, cid):
         if r["parent_hidden"]:
             r["parent_id"] = None
     return shown, len(out) - len(shown)
+
+
+# ---------------- service period in days ----------------
+def _day(v):
+    try:
+        return date.fromisoformat(v) if v and len(v) == 10 else None
+    except ValueError:
+        return None
+
+
+def service_days(start, end):
+    """Days of a service period, first and last day included: 2026-01-01 to 2026-12-31 = 365. None if a date is missing."""
+    a, b = _day(start), _day(end)
+    return (b - a).days + 1 if a and b and b >= a else None
+
+
+def end_dates(user, ids):
+    """What later contracts change about the end of these contracts: ({id: new end date}, {ids that were renewed}).
+    The most recently signed supplementary agreement with an end date counts. Only contracts this user may see."""
+    if not ids:
+        return {}, set()
+    ids = set(ids)
+    cond, args = access.visible_sql(user, "contracts")
+    moved, renewed = {}, set()
+    for r in db.q("SELECT parent_id, relation, end_date FROM contracts WHERE parent_id IS NOT NULL AND status<>'failed' "
+                  f"AND coalesce(lifecycle_status,'active')<>'terminated' AND {cond} ORDER BY coalesce(signing_date,''), id", args):
+        if r["parent_id"] not in ids:
+            continue
+        if r["relation"] == "renewal":
+            renewed.add(r["parent_id"])
+        elif _day(r["end_date"]):
+            moved[r["parent_id"]] = r["end_date"]
+    return moved, renewed
+
+
+def add_days(user, rows, today):
+    """Adds service_days and days_left. days_left counts to the end date in force (0 = ends today, negative = past) and is
+    None where no reminder is due: not active, already renewed, or a supplementary agreement."""
+    moved, renewed = end_dates(user, [r["id"] for r in rows])
+    now = _day(today)
+    for r in rows:
+        end = _day(moved.get(r["id"], r["end_date"]))
+        r["service_days"] = service_days(r["start_date"], r["end_date"])
+        r["end_moved"] = moved.get(r["id"]) if moved.get(r["id"]) != r["end_date"] else None
+        r["days_left"] = (end - now).days if end and (r.get("lifecycle_status") or "active") == "active" \
+            and r["id"] not in renewed and r["relation"] != "supplement" else None
+    return rows

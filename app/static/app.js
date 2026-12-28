@@ -147,6 +147,11 @@ function periodOf(r) {
   const a = m(r.start_date), b = m(r.end_date);
   return a && b ? t('periodRange', { a, b }) : a ? t('periodFrom', { a }) : b ? t('periodTo', { b }) : '';
 }
+// days left until the end date in force; '' where no reminder is due
+function daysLeftOf(r) {
+  const n = r.days_left;
+  return n === null || n === undefined ? '' : n < 0 ? t('expiredDays', { n: -n }) : n === 0 ? t('expToday') : t('daysLeft', { n });
+}
 function signingOf(r) {
   if (r.relation === 'supplement') return t('k_supplement');
   if (r.signing_kind === 'renewal') return r.renewal_no ? t('renewalN', { n: r.renewal_no }) : t('k_renewal');
@@ -155,7 +160,7 @@ function signingOf(r) {
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -678,7 +683,9 @@ const ListView = {
           <template #default="{ row }"><el-tag v-if="signingOf(row)" :type="row.signing_kind === 'renewal' ? 'primary' : 'info'" effect="plain" size="small">{{ signingOf(row) }}</el-tag>
             <span v-else class="muted">—</span></template></el-table-column>
         <el-table-column :label="t('servicePeriod')" width="134">
-          <template #default="{ row }"><span class="num period">{{ periodOf(row) || '—' }}</span></template></el-table-column>
+          <template #default="{ row }"><div class="num period">{{ periodOf(row) || '—' }}</div>
+            <div v-if="row.service_days" class="small num muted">{{ t('totalDays', { n: row.service_days }) }}</div>
+            <div v-if="daysLeftOf(row)" class="small num" :class="row.days_left < 0 ? 'danger' : row.days_left <= 30 ? 'amber' : ''">{{ daysLeftOf(row) }}</div></template></el-table-column>
         <el-table-column :label="t('partyB')" prop="party_b" :min-width="vw >= 1500 ? 150 : 110" show-overflow-tooltip />
         <el-table-column v-if="depts.length && vw >= 1680" :label="t('department')" min-width="110">
           <template #default="{ row }">
@@ -2056,11 +2063,17 @@ const DetailView = {
                     <div class="k">{{ t('renewalNo') }}</div>
                     <el-input-number v-model="draft.basic.renewal_no" :min="1" :max="99" :precision="0" :value-on-clear="null" controls-position="right" style="width:100%" />
                   </div>
-                  <div class="f" v-for="[k, l] in basicFields" :key="k" v-show="editing || (d.basic && d.basic[k])">
+                  <template v-for="[k, l] in basicFields" :key="k"><div class="f" v-show="editing || (d.basic && d.basic[k])">
                     <div class="k">{{ t(l) }}<template v-if="k === 'title_zh'"> (中文)</template></div>
                     <FieldInput v-if="editing" v-model="draft.basic[k]" :kind="FIELD_KIND[k]" />
                     <div v-else class="v">{{ d.basic && d.basic[k] }}</div>
                   </div>
+                  <div class="f" v-if="k === 'end_date' && !editing && (c.service_days || daysLeftOf(c))">
+                    <div class="k">{{ t('serviceDays') }}</div>
+                    <div class="v num"><span v-if="c.service_days">{{ t('nDays', { n: c.service_days }) }}</span><template v-if="daysLeftOf(c)"><span v-if="c.service_days">，</span><span :class="c.days_left < 0 ? 'danger' : c.days_left <= 30 ? 'amber' : ''">{{ daysLeftOf(c) }}</span></template>
+                      <div v-if="c.end_moved" class="muted small">{{ t('endMoved', { d: c.end_moved }) }}</div></div>
+                  </div>
+                  </template>
                 </div>
               </div>
               <div class="card" v-if="editing || (d.type_specific || []).length">

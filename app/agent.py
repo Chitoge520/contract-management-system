@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 
-from . import access, auth, db, llm, payments
+from . import access, auth, db, llm, payments, relations
 
 MAX_TOOL_ROUNDS = 8
 HISTORY_MESSAGES = 12
@@ -173,7 +173,8 @@ def tool_search_contracts(ids, query="", contract_type=None, party=None, year=No
     return [{"id": r["id"], "contract_no": r["contract_no"], "project": r["project_name"], "title": r["title"], "title_zh": r["title_zh"],
              "party_a": r["party_a"], "party_b": r["party_b"], "type": r["contract_type"],
              "total_amount": r["total_amount"], "currency": r["currency"], "signing_date": r["signing_date"],
-             "service_period": [r["start_date"], r["end_date"]], "signing_kind": r["signing_kind"], "renewal_no": r["renewal_no"],
+             "service_period": [r["start_date"], r["end_date"]],
+             "service_days": relations.service_days(r["start_date"], r["end_date"]), "signing_kind": r["signing_kind"], "renewal_no": r["renewal_no"],
              "linked_as": r["relation"], "linked_to_contract_id": r["parent_id"] if r["parent_id"] in ids else None,
              "review_status": "confirmed by a human reviewer" if r["status"] == "confirmed" else "AI-extracted, not yet reviewed",
              "contract_status": r["lifecycle_status"]} for r in rows]

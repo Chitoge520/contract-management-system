@@ -795,6 +795,7 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
         if words:
             row["hits"] = _hits(r["id"], json.loads(r["data_json"]) if r.get("data_json") else {}, words)
         out.append(row)
+    relations.add_days(user, out, payments.today())
     if total is None:
         return out
     return {"total": total, "page": page, "page_size": page_size, "rows": out}
@@ -913,6 +914,7 @@ def get_contract(cid: int, user=Depends(current_user)):
     if not _has(user, "module.projects"):
         row["project"] = row["project_id"] = None
         row["project_hidden"] = False
+    relations.add_days(user, [row], payments.today())
     row["family"], row["family_hidden"] = relations.family(user, cid)
     row["parent_hidden"] = any(r["id"] == cid and r["parent_hidden"] for r in row["family"])
     if row["parent_hidden"]:
@@ -1065,13 +1067,8 @@ def dashboard(user=Depends(current_user)):
             g["amounts"][cur] = round(g["amounts"].get(cur, 0) + r["total_amount"], 2)
 
     # expiry: a supplementary agreement may move the end date of its main contract; a renewed contract needs no reminder
-    ids, moved, renewed = {r["id"] for r in rows}, {}, set()
-    for r in sorted(rows, key=lambda r: (r["signing_date"] or "", r["id"])):
-        if r["parent_id"] in ids and r["lifecycle"] != "terminated" and r["status"] != "failed":
-            if r["relation"] == "renewal":
-                renewed.add(r["parent_id"])
-            elif r["end_date"]:
-                moved[r["parent_id"]] = r["end_date"]
+    ids = {r["id"] for r in rows}
+    moved, renewed = relations.end_dates(user, ids)
     totals, currencies = {}, {}
     expiry = {"expired": [], "soon": [], "no_end": []}
     for r in rows:
@@ -1648,6 +1645,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     """Export the given ids, or else every contract matching the list filters (all pages, not just the one shown)."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
 
     if ids:
         allowed = set(access.visible_ids(user))
@@ -1671,7 +1669,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
         for r in data:
             ws.append([_xlsx_safe(v) for v in r])
         for i, w in enumerate(widths):
-            ws.column_dimensions[chr(65 + i)].width = w
+            ws.column_dimensions[get_column_letter(i + 1)].width = w
         ws.freeze_panes = "A2"
 
     ws = wb.active
@@ -1682,16 +1680,16 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
         data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
                      "补充协议 Supplement" if r["relation"] == "supplement" else {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]),
                      None if r["relation"] == "supplement" else r["renewal_no"], r["party_a"], r["party_b"],
-                     r["signing_date"], r["effective_date"], r["start_date"], r["end_date"],
+                     r["signing_date"], r["effective_date"], r["start_date"], r["end_date"], relations.service_days(r["start_date"], r["end_date"]),
                      (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
                      (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
                      r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
                      d.get("summary_zh"), r["file_name"]])
     sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
-               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "期限 Term", "币种 Currency", "总金额 Total",
+               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "服务天数 Service days", "期限 Term", "币种 Currency", "总金额 Total",
                "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
                "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
+          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 10, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
 
     ws2 = wb.create_sheet("明细 Line items")
     data = []
