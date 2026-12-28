@@ -81,7 +81,7 @@ window.I18N = {
     f_warranty: '质保', f_penalties: '违约金', f_key_clauses: '关键条款', f_type_specific: '类型专属', f_attachments: '附件',
     f_summary_zh: '中文摘要', f_summary_en: '英文摘要', f_scope_zh: '中文范围', f_scope_en: '英文范围', f_contract_type: '合同类型', f_risk_notes_zh: '注意事项',
 
-    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', supToCheck: '供应商待核对', supNotFound: '未匹配供应商', supChecked: '已核对：', supOutside: '不在名单中', supIsThis: '确认是该供应商', supPickOther: '从名单选择',
+    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', clearFilters: '清除筛选', supToCheck: '供应商待核对', supNotFound: '未匹配供应商', supChecked: '已核对：', supOutside: '不在名单中', supIsThis: '确认是该供应商', supPickOther: '从名单选择',
     supCloseTip: '供应商待核对：合同中为“{a}”，名单中最接近的是“{b}”。', supNoneTip: '供应商名单中未找到“{a}”，请选择对应的供应商或标记为不在名单中。', supConfirmAnyway: '该合同的供应商尚未核对，是否仍确认复核？', confirmAnyway: '仍然确认', noOptions: '无匹配项', nOptions: '共 {n} 项', prevPage: '上一页', nextPage: '下一页', payMode: '付款方式', pm_one_time: '一次性付款', pm_monthly: '按月付款', pm_quarterly: '按季付款', pm_yearly: '按年付款', pm_staged: '分阶段付款', pm_per_order: '按次付款',
     per_monthly: '每月', per_quarterly: '每季', per_yearly: '每年', feeFor_monthly: '每月金额', feeFor_quarterly: '每季金额', feeFor_yearly: '每年金额', periodAmount: '每期金额', periodCount: '期数',
     openEnded: '开口合同', openYes: '开口合同', openNo: '非开口合同', priceCap: '金额上限', capOf: '上限 {v}', byAi: '由 AI 识别', isYes: '是', isNo: '否',
@@ -232,7 +232,7 @@ window.I18N = {
     f_warranty: 'Warranty', f_penalties: 'Penalties', f_key_clauses: 'Key clauses', f_type_specific: 'Type-specific', f_attachments: 'Annexes',
     f_summary_zh: 'Chinese summary', f_summary_en: 'English summary', f_scope_zh: 'Chinese scope', f_scope_en: 'English scope', f_contract_type: 'Type', f_risk_notes_zh: 'Points to check',
 
-    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', supToCheck: 'Check supplier', supNotFound: 'Supplier not found', supChecked: 'Checked: ', supOutside: 'Not in the list', supIsThis: 'This is the supplier', supPickOther: 'Pick from the list',
+    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', clearFilters: 'Clear filters', supToCheck: 'Check supplier', supNotFound: 'Supplier not found', supChecked: 'Checked: ', supOutside: 'Not in the list', supIsThis: 'This is the supplier', supPickOther: 'Pick from the list',
     supCloseTip: 'Check the supplier: the contract says “{a}”; the closest name in the list is “{b}”.', supNoneTip: '“{a}” was not found in the supplier list. Pick the supplier or mark it as not in the list.', supConfirmAnyway: 'The supplier of this contract has not been checked. Confirm the review anyway?', confirmAnyway: 'Confirm anyway', noOptions: 'No matches', nOptions: '{n} items', prevPage: 'Previous page', nextPage: 'Next page', payMode: 'Payment', pm_one_time: 'One payment', pm_monthly: 'Monthly', pm_quarterly: 'Quarterly', pm_yearly: 'Yearly', pm_staged: 'In stages', pm_per_order: 'Per order',
     per_monthly: 'monthly', per_quarterly: 'quarterly', per_yearly: 'yearly', feeFor_monthly: 'Monthly fee', feeFor_quarterly: 'Quarterly fee', feeFor_yearly: 'Yearly fee', periodAmount: 'Fee per period', periodCount: 'Periods',
     openEnded: 'Open-ended', openYes: 'Open-ended', openNo: 'Fixed price', priceCap: 'Price cap', capOf: 'cap {v}', byAi: 'Let AI decide', isYes: 'Yes', isNo: 'No',

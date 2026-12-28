@@ -1,5 +1,5 @@
 /* Contract Register — Vue 3 + Element Plus, no build step */
-const { createApp, reactive, ref, computed, watch, onMounted, onBeforeUnmount, provide, inject, nextTick } = Vue;
+const { createApp, reactive, ref, computed, watch, onMounted, onBeforeUnmount, provide, inject, nextTick, toRef } = Vue;
 const { ElMessage, ElMessageBox } = ElementPlus;
 
 // ---------- shared state ----------
@@ -118,6 +118,28 @@ function parseHash() {
   for (const n of ['dashboard', 'audit', 'users', 'settings', 'payments', 'projects', 'suppliers']) if (h.startsWith(n)) return { name: n, id: null, query };
   return { name: 'list', id: null, query };
 }
+// Filters of a list stay set when the user opens an entry and comes back. A link that brings its own filters starts afresh.
+// f: reactive object with the filters, page: ref. Call it before the watchers that react to f are created.
+const kept = new Map();
+function keepFilters(name, f, page) {
+  const start = { ...f }, id = (store.user ? store.user.id : 0) + name, query = store.route.query || {};
+  const own = Object.keys(f).filter(k => k in query);
+  if (own.length) own.forEach(k => { f[k] = query[k]; });
+  else if (kept.has(id)) { const o = kept.get(id); Object.assign(f, o.f); page.value = o.page; }
+  const blank = v => (v === undefined || v === null ? '' : v);
+  const changed = () => Object.keys(start).filter(k => blank(f[k]) !== blank(start[k]));
+  function sync() {
+    kept.set(id, { f: { ...f }, page: page.value });
+    if (store.route.name !== name) return;
+    const p = new URLSearchParams(); changed().filter(k => !Array.isArray(f[k])).forEach(k => p.set(k, blank(f[k])));
+    const h = (name === 'list' ? '#/' : '#/' + name) + (p.toString() ? '?' + p : '');   // so that the browser's back button restores them, too
+    if (location.hash !== h) history.replaceState(null, '', h);
+  }
+  watch([() => ({ ...f }), page], sync); sync();
+  return { filterOn: computed(() => changed().length > 0), clearFilters() { Object.assign(f, start); } };
+}
+const back = { name: 'list', id: null };   // where the "back" button of a contract leads
+function goBack() { go(back.name, back.id); }
 function pathLabel(path) {
   // "line_items[2].amount" -> "金额明细 #3 · 金额"
   const parts = path.split('.');
@@ -605,12 +627,12 @@ const ListView = {
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
     const up = reactive({ total: 0, done: 0, created: 0 });
     const f = reactive({ q: '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: '', supplier: '', pay_mode: '', open_ended: '' });
-    for (const k in f) if (store.route.query[k]) f[k] = store.route.query[k];   // links from the dashboard and the projects page
     const projects = ref([]);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
     const depts = ref([]);
     api('/api/departments').then(r => { depts.value = r; }).catch(() => {});
     const page = ref(1); const total = ref(0);
+    const { filterOn, clearFilters } = keepFilters('list', f, page);
     const pageSize = ref((() => { try { return Number(localStorage.getItem('cms_page_size')) || 20; } catch (e) { return 20; } })());
     // only the filters that are set: a cleared select is undefined, which must not be sent as the text "undefined"
     function filterParams() {
@@ -685,7 +707,7 @@ const ListView = {
     // every contract that matches the filters, on all pages
     function exportXlsx() { const p = filterParams(); p.set('lang', store.lang); location.href = '/api/export.xlsx?' + p.toString(); }
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
-    return { projects, depts, facets, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
+    return { filterOn, clearFilters, projects, depts, facets, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
       onDialogClosed, exportXlsx, titleOf, link, options, linkReady, uploadData, openUpload, pickParent, supplierName, RELATIONS, PAY_MODES, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
   },
   template: `
@@ -726,6 +748,7 @@ const ListView = {
       <el-select v-model="f.lifecycle" :placeholder="t('lifecycle')" clearable style="width:130px">
         <el-option v-for="x in facetOf(LIFECYCLES, facets.lifecycle, f.lifecycle)" :key="x" :value="x" :label="t('l_' + x)" /></el-select>
       <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="facetProjects(facets, projects, f.project)" :placeholder="t('project')" style="width:200px" />
+      <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button>
     </div>
 
     <div v-if="f.supplier" class="mb"><el-tag closable @close="f.supplier = ''">{{ t('supplier') }}：{{ supplierName }}</el-tag></div>
@@ -1033,9 +1056,10 @@ const PaymentPanel = {
 const PaymentsView = {
   mixins: [mixin], components: { PaymentPanel, PickSelect },
   setup() {
-    const f = reactive({ status: store.route.query.status || 'pending', q: '', year: '', project: store.route.query.project || '' });
+    const f = reactive({ status: 'pending', q: '', year: '', project: '' });
     const rows = ref([]); const total = ref(0); const page = ref(1); const pageSize = ref(20); const today = ref(todayStr());
     const loading = ref(true); const facets = ref({}); const expanded = ref([]); const table = ref(null); const projects = ref([]);
+    const { filterOn, clearFilters } = keepFilters('payments', f, page);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
     let debounce = null, seq = 0;
     async function load(keepOrder) {
@@ -1047,6 +1071,7 @@ const PaymentsView = {
       try {
         const [r, fc] = await Promise.all([api('/api/payments/contracts?' + p.toString()), api('/api/payments/facets?' + p.toString())]);
         if (my !== seq) return;
+        if (!r.rows.length && r.total && page.value > 1) { page.value = Math.ceil(r.total / pageSize.value); return load(); }
         let list = r.rows;
         if (keepOrder === true) {  // after recording a payment: update the figures, don't make the open contract jump
           const pos = new Map(rows.value.map((x, i) => [x.contract_id, i]));
@@ -1065,7 +1090,7 @@ const PaymentsView = {
     function onPage(n) { page.value = n; expanded.value = []; load(); window.scrollTo(0, 0); }
     function toggle(row) { table.value && table.value.toggleRowExpansion(row); }
     function onExpand(row, list) { expanded.value = list.map(r => r.contract_id); }
-    return { f, rows, total, page, pageSize, today, loading, facets, projects, expanded, table, load, refresh, contractTitle, onPage, toggle, onExpand, go };
+    return { filterOn, clearFilters, f, rows, total, page, pageSize, today, loading, facets, projects, expanded, table, load, refresh, contractTitle, onPage, toggle, onExpand, go };
   },
   template: `
   <div>
@@ -1082,6 +1107,7 @@ const PaymentsView = {
       <el-input v-model="f.q" :placeholder="t('paySearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px"><el-option v-for="y in facetList(facets.year, f.year)" :key="y" :value="y" :label="y" /></el-select>
       <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="facetProjects(facets, projects, f.project)" :placeholder="t('project')" style="width:200px" />
+      <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button>
     </div>
     <div class="panel" v-loading="loading">
       <el-table v-if="rows.length" ref="table" :data="rows" row-key="contract_id" style="width:100%" class="pay-contracts"
@@ -1203,9 +1229,10 @@ const ProjectLinks = {
 const ProjectsView = {
   mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts, ProjectLinks, MonthRange, PickSelect },
   setup() {
-    const rows = ref([]); const without = ref(0); const loading = ref(true); const q = ref('');
+    const rows = ref([]); const without = ref(0); const loading = ref(true);
+    const span = reactive({ q: '', it: '', from: '', to: '' }); const q = toRef(span, 'q'); const itOnly = toRef(span, 'it');
+    const { filterOn, clearFilters } = keepFilters('projects', span, ref(1));
     const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [], start_month: '', end_month: '', parent_id: null, parent_hidden: false, is_it: null });
-    const span = reactive({ from: '', to: '' }); const itOnly = ref('');
     const depts = ref([]);
     api('/api/departments').then(r => { depts.value = r; }).catch(() => {});
     async function load() {
@@ -1261,7 +1288,7 @@ const ProjectsView = {
       catch (e) { ElMessage.error(e.message); }
       stBusy.value = false;
     }
-    return { itOnly, span, projectPeriod, depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
+    return { filterOn, clearFilters, itOnly, span, projectPeriod, depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
       stDlg, stRows, stBusy, openStages, moveStage, saveStages };
   },
   template: `
@@ -1275,7 +1302,8 @@ const ProjectsView = {
     </div>
     <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
       <el-select v-model="itOnly" :placeholder="t('isIt')" clearable style="width:140px"><el-option value="1" :label="t('itYes')" /><el-option value="0" :label="t('itNo')" /></el-select>
-      <div class="period-filter"><span class="muted">{{ t('projectPeriod') }}</span><MonthRange :from="span.from" :to="span.to" @change="(a, b) => { span.from = a; span.to = b; }" /></div></div>
+      <div class="period-filter"><span class="muted">{{ t('projectPeriod') }}</span><MonthRange :from="span.from" :to="span.to" @change="(a, b) => { span.from = a; span.to = b; }" /></div>
+      <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button></div>
     <div class="panel" v-loading="loading">
       <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" row-class-name="click">
         <el-table-column :label="t('project')" min-width="180">
@@ -1351,7 +1379,9 @@ const SUP_FIELDS = ['name', 'former_names', 'category', 'contact_name', 'phone',
 const SuppliersView = {
   mixins: [mixin],
   setup() {
-    const rows = ref([]); const loading = ref(true); const q = ref(''); const state = ref('active'); const page = ref(1); const size = 50;
+    const rows = ref([]); const loading = ref(true); const page = ref(1); const size = 50;
+    const f = reactive({ q: '', state: 'active' }); const q = toRef(f, 'q'); const state = toRef(f, 'state');
+    const { filterOn, clearFilters } = keepFilters('suppliers', f, page);
     const dlg = ref(false); const busy = ref(false); const form = reactive({}); const file = ref(null); const result = ref(null); const importing = ref(false);
     async function load() {
       try { rows.value = await api('/api/suppliers'); } catch (e) { ElMessage.error(e.message); }
@@ -1395,7 +1425,7 @@ const SuppliersView = {
       } catch (e) { ElMessage.error(e.message); }
       importing.value = false;
     }
-    return { rows, loading, q, state, page, size, shown, paged, dlg, busy, form, file, result, importing, open, save, remove, onFile, go, SUP_FIELDS };
+    return { filterOn, clearFilters, rows, loading, q, state, page, size, shown, paged, dlg, busy, form, file, result, importing, open, save, remove, onFile, go, SUP_FIELDS };
   },
   template: `
   <div>
@@ -1405,7 +1435,8 @@ const SuppliersView = {
         <el-button :loading="importing" @click="file.click()"><el-icon><Upload /></el-icon>{{ t('supImport') }}</el-button>
         <el-button type="primary" @click="open(null)"><el-icon><Plus /></el-icon>{{ t('supNew') }}</el-button></div></div>
     <div class="filters"><el-input v-model="q" :placeholder="t('supSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
-      <el-select v-model="state" style="width:140px" :aria-label="t('status')"><el-option v-for="x in ['active', 'linked', 'inactive', 'all']" :key="x" :value="x" :label="t('sup_' + x)" /></el-select></div>
+      <el-select v-model="state" style="width:140px" :aria-label="t('status')"><el-option v-for="x in ['active', 'linked', 'inactive', 'all']" :key="x" :value="x" :label="t('sup_' + x)" /></el-select>
+      <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button></div>
     <div class="panel" v-loading="loading">
       <el-table v-if="shown.length" :data="paged" style="width:100%">
         <el-table-column :label="t('supplier')" min-width="200"><template #default="{ row }"><div class="t-title">{{ row.name }}</div>
@@ -2011,7 +2042,7 @@ const DetailView = {
 
     return { c, d, draft, editing, tab, showPdf, pdfPage, pdfKey, pdfRef, pages, srcMode, find, saving, isPdf, cur, title, subTitle, recon,
       startEdit, calcTotal, PAY_MODES, PERIODIC, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
-      findWords, shownPages, openPage, go, FIELD_KIND, TYPES, SIGNINGS, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
+      findWords, shownPages, openPage, go, goBack, FIELD_KIND, TYPES, SIGNINGS, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
       projDlg, projSel, allProjects, projSaving, openProject, saveProject,
       RELATIONS, relDlg, relForm, relOptions, relBusy, openRelation, saveRelation, famTitle, famChange, supDlg, supSel, allSuppliers, openSupplier, saveSupplier, pickSupplier };
   },
@@ -2019,7 +2050,7 @@ const DetailView = {
   <div v-if="c">
     <div class="ph detail-head">
       <div class="head-left">
-        <el-button link @click="go('list', null, store.route.query.q ? { q: store.route.query.q } : null)"><el-icon><ArrowLeft /></el-icon>{{ t('back') }}</el-button>
+        <el-button link @click="goBack"><el-icon><ArrowLeft /></el-icon>{{ t('back') }}</el-button>
         <h1>{{ title }}</h1>
         <div class="sub" v-if="subTitle">{{ subTitle }}</div>
         <div class="meta-row">
@@ -2329,6 +2360,7 @@ const AuditView = {
   setup() {
     const rows = ref([]); const total = ref(0); const loading = ref(true); const page = ref(1); const size = 50;
     const f = reactive({ user_q: '', action: '', range: null });
+    const { filterOn, clearFilters } = keepFilters('audit', f, page);
     async function load() {
       loading.value = true;
       const p = { user_q: f.user_q, action: f.action, limit: size, offset: (page.value - 1) * size };
@@ -2347,7 +2379,7 @@ const AuditView = {
     watch(() => f.user_q, () => { clearTimeout(debounce); debounce = setTimeout(() => { page.value = 1; load(); }, 300); });
     watch(page, load);
     onMounted(load);
-    return { rows, total, loading, page, size, f, ACTIONS, go, setRange };
+    return { filterOn, clearFilters, rows, total, loading, page, size, f, ACTIONS, go, setRange };
   },
   template: `
   <div>
@@ -2361,6 +2393,7 @@ const AuditView = {
         <el-date-picker :model-value="(f.range || [])[0]" @update:model-value="v => setRange(0, v)" type="date" value-format="YYYY-MM-DD" :placeholder="t('dateFrom')" />
         <el-date-picker :model-value="(f.range || [])[1]" @update:model-value="v => setRange(1, v)" type="date" value-format="YYYY-MM-DD" :placeholder="t('dateTo')" />
       </div>
+      <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button>
     </div>
     <div class="panel" v-loading="loading">
       <el-table :data="rows" style="width:100%" :empty-text="t('noHistory')">
@@ -3090,7 +3123,11 @@ const Root = {
   components: { DashboardView, SuppliersView, AuthView, ListView, DetailView, AuditView, UsersView, SettingsView, AIView, PaymentsView, ProjectsView, ProjectArchiveView, PwRules },
   setup() {
     const epLocale = computed(() => store.lang === 'zh' ? ElementPlusLocaleZhCn : ElementPlusLocaleEn);
-    function sync() { store.route = parseHash(); window.scrollTo(0, 0); }
+    function sync() {
+      const r = parseHash(), old = store.route;
+      if (r.name === 'detail' && old && old.name !== 'detail') { back.name = old.name; back.id = old.id; }
+      store.route = r; window.scrollTo(0, 0);
+    }
     window.addEventListener('hashchange', sync); sync();
     async function checkAuth() {
       try {
