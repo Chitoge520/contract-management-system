@@ -31,8 +31,11 @@ docker build -t "contract-register:$version" .
 if ($LASTEXITCODE) { throw 'docker build failed' }
 
 Write-Host "==> nginx image by official digest"
-docker pull $NginxDigest
-if ($LASTEXITCODE) { throw 'docker pull nginx failed' }
+# the digest fixes the content, so an image that is already here does not have to be pulled again (works offline)
+if (-not (docker images -q $NginxDigest)) {
+  docker pull $NginxDigest
+  if ($LASTEXITCODE) { throw 'docker pull nginx failed' }
+}
 docker tag $NginxDigest $NginxTag
 
 Write-Host "==> save images"

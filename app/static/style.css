@@ -30,6 +30,8 @@
   --el-font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
+/* light only: pdf_viewer.css, loaded later, sets :root to "light dark", which turns inputs and scroll bars dark */
+html:root { color-scheme: only light; }
 html, body { margin: 0; }
 body { font-family: var(--el-font-family); font-size: 14px; line-height: 1.5; color: var(--ink); background: var(--paper); }
 a { color: var(--el-color-primary-dark-2); text-decoration: none; }
@@ -395,6 +397,10 @@ mark { background: #FFE9A8; }
 .money { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 4px; font-variant-numeric: tabular-nums; }
 .money .amt { white-space: nowrap; }
 .money .cur { color: var(--ink-3); font-size: 12px; }
+.el-table .row-accepted-full td.el-table__cell { background: #e3f4e8; }
+.el-table .row-accepted-full:hover td.el-table__cell { background: #d5eddc; }
+.el-table .row-accepted-partial td.el-table__cell { background: #fdf3dc; }
+.el-table .row-accepted-partial:hover td.el-table__cell { background: #faeac5; }
 .el-table .row-overdue td.el-table__cell, .el-table .row-overdue td.el-table-fixed-column--right { background: #fff6f6; }
 .money .amt + span:empty { display: none; }
 
@@ -431,6 +437,7 @@ mark { background: #FFE9A8; }
 .portal-link-auth { position: absolute; top: 18px; left: 18px; margin: 0; }
 
 /* project archive by stage */
+.arc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 14px 12px 8px; }
 h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .stage-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .stage-chip { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px;
@@ -462,3 +469,66 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .period-filter > .muted { white-space: nowrap; }
 .month-two { display: flex; align-items: center; gap: 6px; width: 100%; }
 .month-two .el-date-editor { flex: 1; min-width: 0; width: auto; }
+
+/* dashboard */
+.dash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.dash-grid.one { grid-template-columns: minmax(0, 1fr); }
+.dash-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px; margin-bottom: 10px; min-height: 24px; }
+.dash-head h2 { margin: 0; }
+.dash-ctl { display: flex; flex-wrap: wrap; gap: 8px; }
+.dash-list { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+.dash-list li { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line-2); }
+.dash-list li:first-child { border-top: 0; }
+.dash-main { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.dash-side { flex: none; text-align: right; }
+.bars { display: grid; grid-template-columns: fit-content(260px) minmax(60px, 1fr) max-content; gap: 10px 14px; align-items: center; }
+.bar-row { display: contents; }
+.bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { height: 14px; }
+.bar-fill { height: 100%; min-width: 2px; background: var(--sea); border-radius: 0 4px 4px 0; }
+.bar-fill.rest { background: #A9B4BF; }
+.bar-val { text-align: right; }
+@media (max-width: 1100px) { .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+@media (max-width: 640px) { .bars { grid-template-columns: fit-content(120px) minmax(40px, 1fr) max-content; } }
+
+/* PDF viewer */
+.pdfv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pdfv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 5px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.pdfv-group { display: inline-flex; align-items: center; gap: 6px; }
+.pdfv-group .el-button + .el-button { margin-left: 0; }
+.pdfv-page { width: 38px; height: 24px; text-align: center; font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 4px; }
+.pdfv-page:focus { outline: none; border-color: var(--sea); }
+.pdfv-scale { min-width: 36px; text-align: center; }
+.pdfv-find { flex: 1 1 170px; }
+.pdfv-find .el-input { flex: 1 1 100px; max-width: 200px; }
+.pdfv-open { margin-left: auto; white-space: nowrap; }
+.pdfv-body { flex: 1; min-height: 0; position: relative; background: #E6EAEE; }
+.pdfv-scroll { position: absolute; inset: 0; overflow: auto; outline: none; }
+.pdfv-error { position: absolute; inset: 0; background: #fff; }
+
+/* links between contracts, suppliers */
+.pick-pop .el-select-dropdown__item { height: auto; line-height: 1.4; padding-top: 6px; padding-bottom: 6px; }
+.pick-name, .pick-sub { max-width: min(520px, 78vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-pop .el-select-dropdown__wrap { max-height: 440px; }
+.pick-pop .pick-hidden { display: none; }
+.pick-pop .el-select-dropdown__footer { padding: 6px 10px 6px 20px; }
+.pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; white-space: nowrap; }
+.pick-turn { display: inline-flex; align-items: center; gap: 6px; }
+.pick-turn button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #DCDFE6; border-radius: 4px; background: #fff; color: var(--el-color-primary); cursor: pointer; }
+.pick-turn button:hover:not(:disabled) { border-color: var(--el-color-primary); }
+.pick-turn button:disabled { color: #C0C4CC; cursor: default; }
+.party-cell { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; }
+.sup-alert .el-alert__title { font-size: 14px; }
+.sup-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.sup-acts .el-button { margin-left: 0; }
+.link-form { margin-bottom: 6px; }
+.up-off { opacity: .5; }
+.fam { list-style: none; margin: 0; padding: 0; }
+.fam li { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line-2); }
+.fam li:first-child { border-top: 0; }
+.fam li.sup { padding-left: 22px; }
+.fam-on { font-weight: 600; }
+.fam-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 3px; font-size: 12px; color: var(--ink-2); }
+.proj-links { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 2px; }
+.pre { white-space: pre-line; overflow-wrap: anywhere; }
+.fl { float: left; }

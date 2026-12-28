@@ -122,6 +122,20 @@ and return ONE JSON object that follows the schema below exactly. Rules:
   parties (renewal, extension, prolongation, renewed term, reference to the previous agreement it follows); "new" if nothing
   in the text points to an earlier contract. A clause about a possible FUTURE renewal does not make it a renewal.
   renewal_no: which renewal it is (1 = first renewal), only if the text states it or lists the earlier contracts; else null.
+- amount.payment_mode, how Party A pays Party B:
+  "monthly" / "quarterly" / "yearly" = a recurring fee per period; "staged" = parts tied to stages or milestones (e.g. 30% /
+  60% / 10%); "one_time" = one payment; "per_order" = paid separately for each order, delivery or call-off, e.g. consumables
+  bought when needed, each purchase order invoiced on its own. null only if the contract does not say.
+- amount.period_amount: for a recurring fee, the sum of ALL recurring fees for ONE period (two staff at 19,200 a month and
+  one at 32,000 a month -> 70400). amount.period_count: number of periods in the contract term (12 months, monthly -> 12).
+- amount.total_amount: the price of the WHOLE contract. NEVER put the fee of one month, quarter or year, a unit price or an
+  hourly rate here. If only a recurring fee is stated, leave total_amount null and fill period_amount and period_count.
+- amount.open_ended: true if the final price is not fixed at signing, because the quantity is open and payment follows actual
+  orders, usage or hours (framework agreement, price list, call-off contract), also when there is an upper limit; false if the
+  price is fixed, including a fixed fee per period for a fixed term.
+- amount.price_cap: the upper limit if the contract sets one ("not exceeding", "up to a total of"); then total_amount is null
+  unless a fixed price is stated as well.
+- payment_terms: only payments from Party A to Party B. No withholding tax, meals, deductions or penalties.
 - "page": the page number (from the PAGE markers) where the information appears.
 - line_items: list EVERY priced item / service / module / goods line from the price table(s), in order, including
   each sub-module with its own price. If a row has no own price (merged/part of a group), still list it with amount null.
@@ -150,6 +164,8 @@ JSON schema:
   "scope_zh": str, "scope_en": str,
   "amount": {
     "currency": str|null, "settlement_currency": str|null, "total_amount": number|null,
+    "payment_mode": "one_time"|"monthly"|"quarterly"|"yearly"|"staged"|"per_order"|null, "open_ended": bool|null,
+    "period_amount": number|null, "period_count": int|null, "price_cap": number|null,
     "total_amount_text": str|null, "tax_note": str|null, "exchange_rate_rule": str|null, "page": int|null
   },
   "line_items": [

@@ -16,6 +16,7 @@ IDLE_MINUTES = 30       # signed out after this long without any request (no pag
 PERMISSIONS = [
     # modules: which parts of the system a role can open (see MODULES)
     "module.projects",       # projects page, project of a contract
+    "module.suppliers",      # suppliers page
     "module.payments",       # payment tracking: payment nodes, payment records and proof files
     "contract.upload",       # upload contracts
     "contract.edit",         # edit extracted data, notes, contract status
@@ -27,6 +28,7 @@ PERMISSIONS = [
     "contract.export",       # export to Excel
     "payment.record",        # record payment of a payment node, add / remove proof files
     "project.manage",        # create, rename and delete projects
+    "supplier.manage",       # add, change, import suppliers; see their tax numbers
     "ai.use",                # use the AI assistant
     "audit.view",            # view the audit log
 ]
@@ -34,14 +36,14 @@ BUILTIN_ROLES = {
     "admin": ("管理员", PERMISSIONS),
     "editor": ("编辑", ["contract.upload", "contract.edit", "contract.review", "contract.reprocess",
                         "contract.assign_dept", "contract.download", "contract.export", "payment.record", "project.manage", "ai.use",
-                        "module.projects", "module.payments",
+                        "module.projects", "module.payments", "module.suppliers", "supplier.manage",
                         "audit.view"]),
-    "viewer": ("只读", ["module.projects", "module.payments", "contract.download", "contract.export", "ai.use", "audit.view"]),
+    "viewer": ("只读", ["module.projects", "module.payments", "module.suppliers", "contract.download", "contract.export", "ai.use", "audit.view"]),
 }
 # Modules that can be closed company-wide, per role or per person. The contract ledger is the core and always open.
 # A module counts only if all three allow it; actions that belong to a closed module are removed too.
-MODULES = {"projects": "module.projects", "payments": "module.payments", "ai": "ai.use", "audit": "audit.view"}
-MODULE_ACTIONS = {"project.manage": "module.projects", "payment.record": "module.payments"}
+MODULES = {"projects": "module.projects", "suppliers": "module.suppliers", "payments": "module.payments", "ai": "ai.use", "audit": "audit.view"}
+MODULE_ACTIONS = {"project.manage": "module.projects", "payment.record": "module.payments", "supplier.manage": "module.suppliers"}
 
 def init():
     """Make sure the built-in roles exist (tables: see schema.py)."""

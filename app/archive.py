@@ -2,8 +2,10 @@
 
 The stages are one list for all projects, maintained by administrators. These files are plain archive copies:
 they are not read by the AI and do not touch contracts, which keep their own upload and review."""
+import re
 import secrets
 import shutil
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -95,6 +97,16 @@ def files_for(pid):
     return db.q(f"SELECT {FILE_COLS} FROM project_files WHERE project_id=? ORDER BY stage_id, id", (pid,))
 
 
+def accepted(today):
+    """{project_id: "full" | "partial"} for projects with a file in an acceptance stage (name says 验收 or acceptance).
+    "partial": deliveries go on, because an open-ended contract is still in force and the project period has not ended."""
+    return {r["project_id"]: "partial" if r["going_on"] else "full" for r in db.q(
+        "SELECT p.id project_id, (p.end_month IS NULL OR p.end_month>=?) AND EXISTS (SELECT 1 FROM contracts c WHERE c.project_id=p.id "
+        "AND c.open_ended=1 AND coalesce(c.lifecycle_status,'active') NOT IN ('completed','terminated')) going_on "
+        "FROM projects p WHERE p.id IN (SELECT f.project_id FROM project_files f JOIN project_stages s ON s.id=f.stage_id "
+        "WHERE s.name LIKE '%验收%' OR lower(s.name) LIKE '%acceptance%')", (today[:7],))}
+
+
 def counts():
     """{project_id: number of archived files}"""
     return {r["project_id"]: r["n"] for r in db.q("SELECT project_id, count(*) n FROM project_files GROUP BY project_id")}
@@ -144,3 +156,112 @@ def delete_file(fid):
 
 def media_type(stored_name):
     return TYPES.get(Path(stored_name).suffix.lower())
+
+
+# ------------------------------------------------------------ all files of a project as one ZIP
+def safe_name(name, limit=150):
+    """Name that Windows accepts as a file or folder, extension kept."""
+    s = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", str(name or "")).strip().rstrip(". ") or "_"
+    if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s, re.I):
+        s = "_" + s
+    if len(s) > limit:
+        ext = Path(s).suffix[:10]
+        s = s[:limit - len(ext)].rstrip(". ") + ext
+    return s
+
+
+def settlement_stage():
+    """Id of the stage that shows the payment records (name says 结算 or settlement); None if there is no such stage."""
+    return next((s["id"] for s in stages() if "结算" in s["name"] or "settle" in s["name"].lower()), None)
+
+
+def _payment_entries(folder, records):
+    """Payment records in the ZIP: a list in Excel, and one folder with the proof files per record."""
+    from . import export, payments
+    out, used = [("%s/付款记录.xlsx" % folder, export.payment_list(records), db.now())], set()
+    for r in records:
+        name = r["contract_no"] or r["title_zh"] or r["title"] or r["contract_file"]
+        sub = safe_name(f"付款_{name[:60]}_第{r['seq']}期" + (f"_{r['paid_date']}" if r["paid_date"] else ""), 100)
+        base, n = sub, 1
+        while sub.lower() in used:
+            n += 1
+            sub = f"{base} ({n})"
+        used.add(sub.lower())
+        for i, f in enumerate(r["files"], 1):
+            path = payments.proof_dir() / payments.get_file(f["id"])["stored_name"]
+            if not path.exists():
+                raise HTTPException(500, f"服务器上缺少文件「{f['file_name']}」，请联系管理员 / File missing on the server: {f['file_name']}")
+            file = safe_name(f["file_name"])
+            if sum(safe_name(x["file_name"]).lower() == file.lower() for x in r["files"]) > 1:
+                file = f"{i}_{file}"
+            out.append((f"{folder}/{sub}/{file}", path, f["uploaded_at"]))
+    return out
+
+
+def zip_entries(pid, records=()):
+    """[(path in the ZIP, path on disk, uploaded_at)]: one folder per stage, numbered in stage order. Files of the same
+    name in a stage get (2), (3) ... records: payment records for the settlement stage. The second value can also be the
+    content itself (bytes). Raises 404 if there is nothing to pack, or if a file is missing on the server."""
+    rows = db.q("SELECT * FROM project_files WHERE project_id=? ORDER BY id", (pid,))
+    settle = settlement_stage() if records else None
+    if not rows and not settle:
+        raise HTTPException(404, "该项目还没有归档文件 / This project has no archived files")
+    out, used = [], set()
+    for i, s in enumerate(stages(), 1):
+        folder = f"{i:02d}_{safe_name(s['name'], 40)}"
+        for f in (r for r in rows if r["stage_id"] == s["id"]):
+            path = file_dir() / f["stored_name"]
+            if not path.exists():
+                raise HTTPException(500, f"服务器上缺少文件「{f['file_name']}」，请联系管理员 / File missing on the server: {f['file_name']}")
+            base = safe_name(f["file_name"])
+            stem, ext = Path(base).stem, Path(base).suffix
+            name, n = base, 1
+            while f"{folder}/{name}".lower() in used:
+                n += 1
+                name = f"{stem} ({n}){ext}"
+            used.add(f"{folder}/{name}".lower())
+            out.append((f"{folder}/{name}", path, f["uploaded_at"]))
+        if s["id"] == settle:
+            out += _payment_entries(folder, records)
+    return out
+
+
+class _Pipe:
+    """Write-only target for zipfile that hands the bytes on instead of keeping them."""
+    def __init__(self):
+        self.parts = []
+
+    def write(self, data):
+        self.parts.append(bytes(data))
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def take(self):
+        data, self.parts = b"".join(self.parts), []
+        return data
+
+
+def zip_stream(entries):
+    """The ZIP in pieces, made while it is sent: no copy on disk and only one piece in memory, whatever the size.
+    Stored without compression, because PDF, Office and image files are compressed already."""
+    pipe = _Pipe()
+    with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED) as z:
+        for name, path, at in entries:
+            try:
+                when = datetime.fromisoformat(at).timetuple()[:6]
+            except (TypeError, ValueError):
+                when = datetime.now().timetuple()[:6]
+            info = zipfile.ZipInfo(name, when)
+            info.external_attr = 0o644 << 16
+            if isinstance(path, bytes):
+                z.writestr(info, path)
+                yield pipe.take()
+                continue
+            with open(path, "rb") as src, z.open(info, "w", force_zip64=path.stat().st_size > 0x7000_0000) as dst:
+                while chunk := src.read(CHUNK):
+                    dst.write(chunk)
+                    yield pipe.take()
+            yield pipe.take()
+    yield pipe.take()

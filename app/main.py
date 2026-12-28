@@ -12,13 +12,14 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import List
+from urllib.parse import quote
 
-from fastapi import Body, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import access, agent, archive, auth, captcha, db, llm, payments, pipeline, security
+from . import access, agent, archive, auth, captcha, db, llm, payments, pipeline, pricing, relations, security, suppliers
 from .auth import current_user, require
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -33,7 +34,7 @@ MAX_FILE_BYTES = 50 * 1024 * 1024         # one contract file
 # endpoints that receive files; every other request that changes data must be JSON
 ARCHIVE_UPLOAD = re.compile(r"^/api/projects/\d+/stages/\d+/files$")
 MAX_ARCHIVE_BYTES = archive.MAX_FILE_BYTES + 5 * 1024 * 1024   # one archive file per request, plus form overhead
-MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/payments/\d+/files$|^/api/projects/\d+/stages/\d+/files$")
+MULTIPART_PATHS = re.compile(r"^/api/contracts$|^/api/suppliers/import$|^/api/payments/\d+/files$|^/api/projects/\d+/stages/\d+/files$")
 
 
 @app.middleware("http")
@@ -73,6 +74,7 @@ async def _request_guard(request: Request, call_next):
 admin = require("admin")
 ai_user = require("ai.use")
 projects_user = require("module.projects")
+suppliers_user = require("module.suppliers")
 payments_user = require("module.payments")
 
 
@@ -699,7 +701,10 @@ def _hits(cid, data, words):
 YEAR_SQL = "substr(coalesce(contracts.signing_date, contracts.effective_date, contracts.start_date, contracts.uploaded_at),1,4)"
 
 
-def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project="", signing=""):
+PARTY_SQL = suppliers.party_sql()
+
+
+def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project="", signing="", supplier="", pay_mode="", open_ended=""):
     """WHERE clause (and args) for the contract list and the Excel export, limited to what the user may see."""
     cond, args = access.visible_sql(user, "contracts")
     sql = cond
@@ -714,23 +719,36 @@ def _contract_filter(user, q="", type="", party="", status="", lifecycle="", yea
         like = f"%{word.lower()}%"
         # search_text: file name, number, titles, parties, notes and extracted content (see db.search_text_for)
         sql += (" AND (coalesce(contracts.search_text,'') LIKE ?"
-                " OR contracts.id IN (SELECT contract_id FROM pages WHERE lower(text) LIKE ?))")
-        args += [like, like]
+                " OR contracts.id IN (SELECT contract_id FROM pages WHERE lower(text) LIKE ?)"
+                f" OR lower({PARTY_SQL}) LIKE ?)")
+        args += [like, like, like]
     if type:
         sql += " AND contract_type=?"
         args.append(type)
     if party:
-        sql += " AND lower(coalesce(party_b,'')||' '||coalesce(party_a,'')) LIKE ?"
-        args.append(f"%{party.lower()}%")
+        sql += f" AND lower(replace(replace({PARTY_SQL},'  ',' '),'  ',' '))=lower(?)"
+        args.append(" ".join(party.split()))
     if status:
         sql += " AND status=?"
         args.append(status)
     if lifecycle:
         sql += " AND lifecycle_status=?"
         args.append(lifecycle)
-    if signing:
-        sql += " AND signing_kind=?"
+    if signing == "supplement":
+        sql += " AND relation='supplement'"
+    elif signing:
+        sql += " AND signing_kind=? AND coalesce(relation,'')<>'supplement'"
         args.append(signing)
+    if pay_mode:
+        sql += " AND payment_mode=?"
+        args.append(pay_mode)
+    if open_ended:
+        sql += " AND open_ended=1" if open_ended == "1" else " AND coalesce(open_ended,0)=0"
+    if supplier:
+        if not str(supplier).isdigit():
+            raise HTTPException(400, "Invalid supplier")
+        sql += " AND contracts.supplier_id=?"
+        args.append(int(supplier))
     if year:
         sql += f" AND {YEAR_SQL}=?"
         args.append(str(year))
@@ -751,17 +769,55 @@ def _project_name_sql(user, alias="contracts"):
             "AS project_name")
 
 
+def _facet_projects(user, where, args):
+    """Visible projects that have contracts matching the filter; "none" is True if some belong to no project."""
+    rows = db.q(f"SELECT id, name, code FROM projects WHERE {access.projects_sql(user)} AND id IN "
+                f"(SELECT project_id FROM contracts WHERE {where}) ORDER BY name", args)
+    none = db.q(f"SELECT 1 FROM contracts WHERE {where} AND project_id IS NULL LIMIT 1", args, one=True)
+    return {"projects": rows, "no_project": bool(none)}
+
+
+FACETS = {"type": "contract_type", "status": "status", "lifecycle": "lifecycle_status", "year": YEAR_SQL, "party": PARTY_SQL,
+          "signing": "CASE WHEN relation='supplement' THEN 'supplement' ELSE signing_kind END", "pay_mode": "payment_mode",
+          "open_ended": "CASE WHEN open_ended=1 THEN '1' ELSE '0' END"}
+
+
+@app.get("/api/contracts/facets")
+def contract_facets(q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "", year: str = "",
+                    dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "",
+                    open_ended: str = "", user=Depends(current_user)):
+    """Choices left in each filter of the ledger: the values found among the contracts that match all OTHER filters."""
+    can_projects = _has(user, "module.projects")
+    chosen = {"q": q, "type": type, "party": party, "status": status, "lifecycle": lifecycle, "year": year, "dept": dept,
+              "project": project if can_projects else "", "signing": signing, "supplier": supplier, "pay_mode": pay_mode,
+              "open_ended": open_ended}
+    out = {}
+    for key, col in FACETS.items():
+        where, args = _contract_filter(user, **{**chosen, key: ""})
+        out[key] = [r["v"] for r in db.q(f"SELECT DISTINCT {col} v FROM contracts WHERE {where} ORDER BY v", args) if r["v"]]
+    out["year"].reverse()
+    where, args = _contract_filter(user, **{**chosen, "dept": ""})
+    out["dept"] = [str(r["d"]) for r in db.q("SELECT DISTINCT department_id d FROM contract_departments WHERE contract_id IN "
+                                             f"(SELECT id FROM contracts WHERE {where})", args)]
+    if db.q(f"SELECT 1 FROM contracts WHERE {where} AND NOT EXISTS (SELECT 1 FROM contract_departments cd "
+            "WHERE cd.contract_id=contracts.id) LIMIT 1", args, one=True):
+        out["dept"].append("none")
+    if can_projects:
+        out.update(_facet_projects(user, *_contract_filter(user, **{**chosen, "project": ""})))
+    return out
+
+
 CONTRACT_ORDER = f" ORDER BY {YEAR_SQL} DESC, contracts.id DESC"
 
 
 @app.get("/api/contracts")
 def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "", year: str = "",
-                   dept: str = "", project: str = "", signing: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
+                   dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "", open_ended: str = "", page: int = 0, page_size: int = 0, user=Depends(current_user)):
     """Newest year first. With page_size the answer is one page: {"total", "page", "page_size", "rows"};
     without it, the whole list (used by the AI assistant's contract picker)."""
     can_projects, can_payments = _has(user, "module.projects"), _has(user, "module.payments")
-    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing)
-    sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {_project_name_sql(user)} FROM contracts WHERE {where}{CONTRACT_ORDER}"
+    where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing, supplier, pay_mode, open_ended)
+    sql = f"SELECT contracts.*, {PARTY_SQL} AS party_name, {YEAR_SQL} AS year, {_project_name_sql(user)} FROM contracts WHERE {where}{CONTRACT_ORDER}"
     total = None
     if page_size > 0:
         page_size = min(page_size, 200)
@@ -778,6 +834,7 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
         row = _list_row(r)
         row["departments"] = depts.get(r["id"], [])
         row["payments"] = pays.get(r["id"])
+        row.pop("parent_id", None)
         if not row.get("project_name"):
             row["project_id"] = None
         if not can_projects:
@@ -786,14 +843,23 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
         if words:
             row["hits"] = _hits(r["id"], json.loads(r["data_json"]) if r.get("data_json") else {}, words)
         out.append(row)
+    relations.add_days(user, out, payments.today())
     if total is None:
         return out
     return {"total": total, "page": page, "page_size": page_size, "rows": out}
 
 
 @app.post("/api/contracts")
-async def upload(files: List[UploadFile] = File(...), user=Depends(require("contract.upload"))):
+async def upload(files: List[UploadFile] = File(...), project_id: str = Form(""), relation: str = Form(""),
+                 parent_id: str = Form(""), open_ended: str = Form(""), user=Depends(require("contract.upload"))):
+    """New contracts; optionally put into a project and linked with an earlier or main contract."""
     from .extract_text import UnreadableFile, check_readable
+    link, parent = relations.check(user, relation, parent_id)
+    pid = None
+    if project_id:
+        if not _has(user, "module.projects") or not project_id.isdigit():
+            raise HTTPException(400, "Invalid project")
+        pid = _project(int(project_id), user)["id"]
     created, duplicates, rejected = [], [], []
     for f in files:
         ext = Path(f.filename).suffix.lower()
@@ -816,14 +882,71 @@ async def upload(files: List[UploadFile] = File(...), user=Depends(require("cont
             continue
         stored = f"{datetime.now():%Y%m%d%H%M%S}_{h[:10]}{ext}"
         (db.FILES_DIR / stored).write_bytes(content)
-        cid = db.ex("INSERT INTO contracts (file_name, stored_name, file_hash, uploaded_at, updated_at, status, uploaded_by) "
-                    "VALUES (?,?,?,?,?, 'queued', ?)", (f.filename, stored, h, db.now(), db.now(), _name(user)))
+        cid = db.ex("INSERT INTO contracts (file_name, stored_name, file_hash, uploaded_at, updated_at, status, uploaded_by, "
+                    "project_id, relation, parent_id, open_ended) VALUES (?,?,?,?,?, 'queued', ?,?,?,?,?)",
+                    (f.filename, stored, h, db.now(), db.now(), _name(user), pid, link, parent,
+                     int(open_ended) if open_ended in ("0", "1") else None))
         db.refresh_search(cid)
         access.assign_default(cid, user)
         auth.log(user, "upload", cid, {"file": f.filename}, label=f.filename)
+        if link:
+            auth.log(user, "relation", cid, {"relation": link, "to": _contract_label(parent)})
         pipeline.enqueue(cid, "read")
         created.append(cid)
     return {"created": created, "duplicates": duplicates, "rejected": rejected}
+
+
+def _contract_label(cid):
+    r = db.q("SELECT contract_no, title, title_zh, file_name FROM contracts WHERE id=?", (cid,), one=True)
+    return r and " · ".join(x for x in (r["contract_no"], r["title_zh"] or r["title"] or r["file_name"]) if x)
+
+
+@app.get("/api/contracts/options")
+def contract_options(user=Depends(current_user)):
+    """Contracts that another one can be linked to: every visible contract that is not a supplementary agreement."""
+    cond, args = access.visible_sql(user, "contracts")
+    seen = access.project_ids(user) if _has(user, "module.projects") else set()
+    rows = db.q("SELECT id, contract_no, title, title_zh, file_name, party_b, signing_date, start_date, end_date, project_id FROM contracts "
+                f"WHERE coalesce(relation,'')<>'supplement' AND {cond} ORDER BY id DESC", args)
+    for r in rows:
+        r["project_id"] = r["project_id"] if r["project_id"] in seen else None
+    return rows
+
+
+@app.put("/api/contracts/{cid}/relation")
+def set_contract_relation(cid: int, body: dict = Body(...), user=Depends(require("contract.edit"))):
+    """Link a contract with an earlier contract (renewal) or its main contract (supplement), or remove the link."""
+    row = _get(cid, user)
+    _require_idle(row)
+    if row["parent_id"] and not access.can_view(user, row["parent_id"]):
+        raise HTTPException(403, "该合同已关联其他部门的合同，请联系管理员调整 / "
+                                 "This contract is linked with another department's contract; contact the administrator")
+    link, parent = relations.check(user, body.get("relation"), body.get("parent_id"), cid)
+    if (link, parent) != (row["relation"], row["parent_id"]):
+        old = _contract_label(row["parent_id"]) if row["parent_id"] else None
+        db.ex("UPDATE contracts SET relation=?, parent_id=?, updated_at=?, updated_by=? WHERE id=?",
+              (link, parent, db.now(), _name(user), cid))
+        auth.log(user, "relation", cid, {"old_relation": row["relation"], "old": old, "relation": link,
+                                         "to": _contract_label(parent) if parent else None})
+        relations.apply_signing(cid)
+    return get_contract(cid, user)
+
+
+@app.put("/api/contracts/{cid}/supplier")
+def set_contract_supplier(cid: int, body: dict = Body(...), user=Depends(require("contract.edit"))):
+    if not _has(user, "module.suppliers"):
+        raise HTTPException(403, "没有开放供应商模块 / The suppliers module is not available to you")
+    row = _get(cid, user)
+    sid = body.get("supplier_id") or None
+    if sid is not None and (not isinstance(sid, int) or isinstance(sid, bool)):
+        raise HTTPException(400, "Invalid supplier")
+    new = suppliers.get(sid)["name"] if sid else None
+    if sid != row["supplier_id"] or row["supplier_match"] != "manual":     # the same supplier: a person has checked it
+        old = suppliers.get(row["supplier_id"])["name"] if row["supplier_id"] else None
+        db.ex("UPDATE contracts SET supplier_id=?, supplier_match='manual', updated_at=?, updated_by=? WHERE id=?",
+              (sid, db.now(), _name(user), cid))
+        auth.log(user, "supplier", cid, {"old": old, "new": new})
+    return get_contract(cid, user)
 
 
 @app.get("/api/contracts/{cid}")
@@ -841,6 +964,16 @@ def get_contract(cid: int, user=Depends(current_user)):
     if not _has(user, "module.projects"):
         row["project"] = row["project_id"] = None
         row["project_hidden"] = False
+    relations.add_days(user, [row], payments.today())
+    row["family"], row["family_hidden"] = relations.family(user, cid)
+    row["parent_hidden"] = any(r["id"] == cid and r["parent_hidden"] for r in row["family"])
+    if row["parent_hidden"]:
+        row["parent_id"] = None
+    sup = row.pop("supplier_id", None)
+    row["supplier"] = db.q("SELECT id, name, category FROM suppliers WHERE id=?", (sup,), one=True) \
+        if sup and _has(user, "module.suppliers") else None
+    row["supplier_candidates"] = suppliers.candidates(row["party_b"]) \
+        if row["supplier_match"] == "none" and row["party_b"] and _has(user, "module.suppliers") else []
     return row
 
 
@@ -861,9 +994,11 @@ def update_contract(cid: int, body: dict = Body(...), user=Depends(require("cont
         _require_idle(row)  # notes and contract status may still be changed while the AI is working
         old = json.loads(row["data_json"]) if row.get("data_json") else {}
         db.clean_signing(body["data"])
+        pricing.clean(body["data"])
         changes = auth.diff(old, body["data"])
         if changes:
             db.save_data(cid, body["data"])
+            suppliers.link(cid, renamed=any(c["path"] == "basic.party_b" for c in changes))
             payments.sync_from_extraction(cid, body["data"])  # recorded payment nodes are kept
             db.ex("UPDATE contracts SET updated_by=? WHERE id=?", (_name(user), cid))
             reopened = row["status"] == "confirmed"
@@ -952,11 +1087,82 @@ def stats(user=Depends(current_user)):
     cond, a = access.visible_sql(user, "contracts")
     by_status = {r["status"]: r["n"] for r in db.q(f"SELECT status, count(*) n FROM contracts WHERE {cond} GROUP BY status", a)}
     parties = [r["party_b"] for r in db.q(
-        f"SELECT DISTINCT party_b FROM contracts WHERE party_b IS NOT NULL AND {cond} ORDER BY party_b", a)]
+        f"SELECT DISTINCT {PARTY_SQL} party_b FROM contracts WHERE party_b IS NOT NULL AND {cond} ORDER BY 1", a)]
     years = sorted({(r["y"] or "")[:4] for r in db.q(
         f"SELECT coalesce(signing_date, effective_date, start_date, uploaded_at) y FROM contracts WHERE {cond}", a)} - {""},
         reverse=True)
     return {"by_status": by_status, "parties": parties, "years": years, "count": sum(by_status.values())}
+
+
+# ================= dashboard =================
+EXPIRY_DAYS = 180     # longest "expiring soon" window
+DASH_LIST = 100       # rows per list; the totals are always complete
+
+
+@app.get("/api/dashboard")
+def dashboard(user=Depends(current_user)):
+    """Figures over the contracts this user may see. Amounts are kept per currency and never added together.
+    Project budgets come from /api/projects, which has its own permissions."""
+    from datetime import date
+    cond, args = access.visible_sql(user, "contracts")
+    rows = db.q(f"SELECT id, contract_no, title, title_zh, file_name, {PARTY_SQL} party_b, contract_type, currency, total_amount, end_date, status, "
+                "relation, parent_id, signing_date, "
+                f"coalesce(lifecycle_status,'active') lifecycle, {YEAR_SQL} year FROM contracts WHERE {cond}", args)
+    depts = access.departments_map([r["id"] for r in rows])
+    today = date.fromisoformat(payments.today())
+    groups = {"type": {}, "year": {}, "dept": {}, "party": {}}
+
+    def add(dim, key, label, r):
+        g = groups[dim].setdefault(key, {"key": key, "label": label, "count": 0, "amounts": {}})
+        g["count"] += 1
+        if r["total_amount"] is not None and r["currency"]:
+            cur = r["currency"].upper()
+            g["amounts"][cur] = round(g["amounts"].get(cur, 0) + r["total_amount"], 2)
+
+    # expiry: a supplementary agreement may move the end date of its main contract; a renewed contract needs no reminder
+    ids = {r["id"] for r in rows}
+    moved, renewed = relations.end_dates(user, ids)
+    totals, currencies = {}, {}
+    expiry = {"expired": [], "soon": [], "no_end": []}
+    for r in rows:
+        add("type", r["contract_type"] or "", None, r)
+        add("year", r["year"] or "", r["year"], r)
+        for d in depts[r["id"]] or [{"id": "none", "name": None}]:
+            add("dept", str(d["id"]), d["name"], r)
+        party = " ".join((r["party_b"] or "").split())
+        add("party", party.lower(), party or None, r)
+        if r["total_amount"] is not None and r["currency"]:
+            cur = r["currency"].upper()
+            totals[cur] = round(totals.get(cur, 0) + r["total_amount"], 2)
+            currencies[cur] = currencies.get(cur, 0) + 1
+        if r["lifecycle"] != "active" or r["id"] in renewed or (r["relation"] == "supplement" and r["parent_id"] in ids):
+            continue
+        r["end_date"] = moved.get(r["id"], r["end_date"])
+        item = {k: r[k] for k in ("id", "contract_no", "title", "title_zh", "file_name", "party_b", "end_date")}
+        try:
+            days = (date.fromisoformat(r["end_date"]) - today).days if r["end_date"] else None
+        except ValueError:
+            days = None
+        if days is None:
+            if r["status"] in ("review", "confirmed"):
+                expiry["no_end"].append(item)
+        elif days < 0:
+            expiry["expired"].append(dict(item, days=days))
+        elif days <= EXPIRY_DAYS:
+            expiry["soon"].append(dict(item, days=days))
+    expiry["expired"].sort(key=lambda x: -x["days"])
+    expiry["soon"].sort(key=lambda x: x["days"])
+    expiry["no_end"].sort(key=lambda x: -x["id"])
+    by_count = lambda g: (-g["count"], str(g["label"] or ""))
+    return {"count": len(rows), "active": sum(r["lifecycle"] == "active" for r in rows),
+            "totals": [{"currency": c, "total": totals[c]} for c in sorted(totals, key=lambda c: (-currencies[c], c))],
+            "expiry": {k: {"count": len(v), "rows": v[:DASH_LIST]} for k, v in expiry.items()},
+            "soon_days": [x["days"] for x in expiry["soon"]],
+            "groups": {"type": sorted(groups["type"].values(), key=by_count),
+                       "year": sorted(groups["year"].values(), key=lambda g: g["key"], reverse=True),
+                       "dept": sorted(groups["dept"].values(), key=by_count),
+                       "party": sorted(groups["party"].values(), key=by_count)},
+            "today": today.isoformat()}
 
 
 # ================= projects =================
@@ -1010,6 +1216,14 @@ def _project_period(body, current=None):
     return a, b
 
 
+def _project_is_it(body, current=None):
+    """Information technology project: True / False, or None if nobody has chosen yet. Left out = unchanged."""
+    v = body["is_it"] if "is_it" in body else (current or {}).get("is_it")
+    if v is not None and v not in (0, 1):
+        raise HTTPException(400, "Invalid is_it")
+    return None if v is None else int(v)
+
+
 def _project_spent(user):
     """{project_id: [{"currency", "total"}]}: complete payment records of the contracts this user may see.
     None without the payments module. Currencies are never added together."""
@@ -1030,7 +1244,39 @@ def _project(pid, user):
     p = db.q(f"SELECT * FROM projects WHERE id=? AND {access.projects_sql(user)}", (pid,), one=True)
     if not p:
         raise HTTPException(404, "项目不存在或无权查看 / Project not found")
-    return dict(p, departments=access.project_departments(pid).get(pid, []))
+    return _project_links([dict(p, departments=access.project_departments(pid).get(pid, []))], user)[0]
+
+
+def _project_links(rows, user):
+    """Adds parent (the project this one continues), parent_hidden and children (projects that continue it)."""
+    seen = {r["id"]: r for r in db.q(f"SELECT id, name, parent_id FROM projects WHERE {access.projects_sql(user)}")}
+    for p in rows:
+        up = seen.get(p["parent_id"])
+        p["parent"] = up and {"id": up["id"], "name": up["name"]}
+        p["parent_hidden"] = bool(p["parent_id"]) and not up
+        p["parent_id"] = up and up["id"]
+        p["children"] = [{"id": r["id"], "name": r["name"]} for r in seen.values() if r["parent_id"] == p["id"]]
+    return rows
+
+
+def _project_parent(user, body, current=None):
+    """Id of the project this one continues. Left out = unchanged."""
+    cur = db.q("SELECT parent_id FROM projects WHERE id=?", (current["id"],), one=True)["parent_id"] if current else None
+    if "parent_id" not in body or (body["parent_id"] or None) == cur:
+        return cur
+    if current and current["parent_hidden"]:
+        raise HTTPException(403, "该项目延续自其他部门的项目，请联系管理员调整 / "
+                                 "This project continues another department's project; contact the administrator")
+    if not body["parent_id"]:
+        return None
+    if not isinstance(body["parent_id"], int) or isinstance(body["parent_id"], bool):
+        raise HTTPException(400, "Invalid project")
+    pid = up = _project(body["parent_id"], user)["id"]
+    while current and up:
+        if up == current["id"]:
+            raise HTTPException(400, "不能延续自己或自己的后续项目 / A project cannot continue itself")
+        up = db.q("SELECT parent_id FROM projects WHERE id=?", (up,), one=True)["parent_id"]
+    return pid
 
 
 @app.get("/api/projects")
@@ -1051,17 +1297,18 @@ def list_projects(user=Depends(projects_user)):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
     archived = archive.counts()
+    accepted = archive.accepted(today)
     depts = access.project_departments()
     spent = _project_spent(user)
     for p in db.q(f"SELECT * FROM projects WHERE {access.projects_sql(user)} ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
         out.append(dict(p, departments=depts.get(p["id"], []), contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
-                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
+                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0), accepted=accepted.get(p["id"]),
                         spent=None if spent is None else spent.get(p["id"], [])))
     # reminder about contracts without a project: only for people who can put them into one
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"] \
         if _has(user, "contract.edit") else 0
-    return {"projects": out, "without_project": none}
+    return {"projects": _project_links(out, user), "without_project": none}
 
 
 @app.post("/api/projects")
@@ -1069,10 +1316,12 @@ def add_project(body: dict = Body(...), user=Depends(require("project.manage")))
     name, code, note = _project_body(user, body)
     budget, cur = _project_budget(body)
     start, end = _project_period(body)
+    parent = _project_parent(user, body)
+    is_it = _project_is_it(body)
     own = user.get("department_id")   # default as for contracts: the department of the person who creates it
     ids = access.check_project_departments(user, body["department_ids"] if "department_ids" in body else [own] if own else [])
-    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, start_month, end_month, created_at, created_by) "
-                "VALUES (?,?,?,?,?,?,?,?,?)", (name, code, note, budget, cur, start, end, db.now(), _name(user)))
+    pid = db.ex("INSERT INTO projects (name, code, note, budget, budget_currency, start_month, end_month, parent_id, is_it, created_at, created_by) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (name, code, note, budget, cur, start, end, parent, is_it, db.now(), _name(user)))
     access.set_project_departments(pid, ids)
     p = _project(pid, user)
     auth.log(user, "project_create", detail=dict({"name": name, "code": code, "departments": [d["name"] for d in p["departments"]]},
@@ -1086,10 +1335,12 @@ def update_project(pid: int, body: dict = Body(...), user=Depends(require("proje
     name, code, note = _project_body(user, body, p)
     budget, cur = _project_budget(body, p)
     start, end = _project_period(body, p)
+    parent = _project_parent(user, body, p)
+    is_it = _project_is_it(body, p)
     before = [d["name"] for d in p["departments"]]
     ids = access.check_project_departments(user, body["department_ids"]) if "department_ids" in body else None
-    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=?, start_month=?, end_month=? WHERE id=?",
-          (name, code, note, budget, cur, start, end, pid))
+    db.ex("UPDATE projects SET name=?, code=?, note=?, budget=?, budget_currency=?, start_month=?, end_month=?, parent_id=?, is_it=? WHERE id=?",
+          (name, code, note, budget, cur, start, end, parent, is_it, pid))
     if ids is not None:
         access.set_project_departments(pid, ids)
     new = _project(pid, user)
@@ -1097,8 +1348,12 @@ def update_project(pid: int, body: dict = Body(...), user=Depends(require("proje
         ("name", name), ("code", code), ("note", note), ("budget", budget), ("budget_currency", cur),
         ("start_month", start), ("end_month", end)) if (p[k] or None) != v}
     after = [d["name"] for d in new["departments"]]
+    if is_it != p["is_it"]:
+        changes["is_it"] = [p["is_it"], is_it]
     if after != before:
         changes["departments"] = [before, after]
+    if new["parent"] != p["parent"]:
+        changes["parent"] = [x and x["name"] for x in (p["parent"], new["parent"])]
     if changes:
         auth.log(user, "project_update", detail={"name": name, "changes": changes})
     return new
@@ -1139,6 +1394,14 @@ def save_stages(body: dict = Body(...), user=Depends(admin)):
     return archive.stages()
 
 
+def _project_payments(pid, user):
+    """Payment records of the project that this user may see: needs the payments module and access to the contract."""
+    if not _has(user, "module.payments"):
+        return []
+    cond, args = access.visible_sql(user, "contracts")
+    return payments.for_project(pid, cond, args)
+
+
 @app.get("/api/projects/{pid}/archive")
 def project_archive(pid: int, user=Depends(projects_user)):
     p = _project(pid, user)
@@ -1147,8 +1410,21 @@ def project_archive(pid: int, user=Depends(projects_user)):
     for f in files:
         count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
     spent = _project_spent(user)
-    p = dict(p, spent=None if spent is None else spent.get(pid, []))
-    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
+    p = dict(p, spent=None if spent is None else spent.get(pid, []), accepted=archive.accepted(payments.today()).get(pid))
+    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files,
+            "settlement_stage": archive.settlement_stage(), "payments": _project_payments(pid, user)}
+
+
+@app.get("/api/projects/{pid}/archive.zip")
+def download_project_archive(pid: int, user=Depends(projects_user)):
+    """All archived files of a project in one ZIP, one folder per stage."""
+    p = _project(pid, user)
+    entries = archive.zip_entries(pid, _project_payments(pid, user))
+    auth.log(user, "project_archive_download", detail={"project": p["name"], "files": len(entries)})
+    name = f"{archive.safe_name(p['name'], 80)}_归档_{payments.today().replace('-', '')}.zip"
+    return StreamingResponse(archive.zip_stream(entries), media_type="application/zip",
+                             headers={"Content-Disposition": f"attachment; filename=\"project_{pid}.zip\"; filename*=UTF-8''{quote(name)}",
+                                      "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/projects/{pid}/stages/{sid}/files")
@@ -1212,6 +1488,59 @@ def set_contract_project(cid: int, body: dict = Body(...), user=Depends(require(
         new = _project(pid, user)["name"] if pid else None
         auth.log(user, "project", cid, {"old": old and old["name"], "new": new})
     return get_contract(cid, user)
+
+
+# ================= suppliers =================
+supplier_editor = require("supplier.manage")
+MAX_SUPPLIER_FILE = 5 * 1024 * 1024
+
+
+def _supplier_row(r, user):
+    if not _has(user, "supplier.manage"):   # for sole traders this is a personal identity number
+        r.pop("tax_no", None)
+    return r
+
+
+@app.get("/api/suppliers")
+def list_suppliers(user=Depends(suppliers_user)):
+    """All suppliers with the number of contracts this user may see."""
+    cond, args = access.visible_sql(user, "contracts")
+    n = {r["supplier_id"]: r["n"] for r in db.q(
+        f"SELECT supplier_id, count(*) n FROM contracts WHERE supplier_id IS NOT NULL AND {cond} GROUP BY supplier_id", args)}
+    return [dict(_supplier_row(r, user), contracts=n.get(r["id"], 0))
+            for r in db.q("SELECT * FROM suppliers ORDER BY name COLLATE NOCASE")]
+
+
+@app.post("/api/suppliers")
+def add_supplier(body: dict = Body(...), user=Depends(supplier_editor)):
+    s = suppliers.create(body, _name(user))
+    auth.log(user, "supplier_add", detail={"name": s["name"]})
+    return s
+
+
+@app.post("/api/suppliers/import")
+async def import_suppliers(file: UploadFile = File(...), user=Depends(supplier_editor)):
+    content = await file.read(MAX_SUPPLIER_FILE + 1)
+    if len(content) > MAX_SUPPLIER_FILE:
+        raise HTTPException(400, "文件不能超过 5 MB / File larger than 5 MB")
+    res = suppliers.import_rows(suppliers.parse(content), _name(user))
+    auth.log(user, "supplier_import", detail={"file": file.filename, "added": res["added"], "updated": res["updated"]})
+    return res
+
+
+@app.put("/api/suppliers/{sid}")
+def update_supplier(sid: int, body: dict = Body(...), user=Depends(supplier_editor)):
+    s, changed = suppliers.update(sid, body)
+    if changed:
+        auth.log(user, "supplier_update", detail={"name": s["name"], "fields": changed})
+    return s
+
+
+@app.delete("/api/suppliers/{sid}")
+def delete_supplier(sid: int, user=Depends(supplier_editor)):
+    s = suppliers.delete(sid)
+    auth.log(user, "supplier_delete", detail={"name": s["name"]})
+    return {"ok": True}
 
 
 # ================= payments =================
@@ -1300,10 +1629,8 @@ def delete_payment_file(fid: int, user=Depends(pay_user)):
     return {"ok": True}
 
 
-@app.get("/api/payments/contracts")
-def payment_contracts(status: str = "pending", q: str = "", year: str = "", project: str = "", page: int = 1,
-                      page_size: int = 20, user=Depends(payments_user)):
-    """Payment tracking grouped by contract: one row per contract that has payment nodes.
+def _payment_groups(user, status, q, year, project):
+    """(grouped SELECT with one row per contract that has payment nodes, HAVING-like condition, args).
     status: pending (something left to pay) / overdue / due30 / incomplete / paid (everything paid) / "" (all)."""
     where, args = _contract_filter(user, year=year, project=project)
     for word in q.split():
@@ -1321,9 +1648,32 @@ def payment_contracts(status: str = "pending", q: str = "", year: str = "", proj
     gargs = [today, today, today] + args
     having = {"pending": "paid < nodes", "overdue": "overdue > 0", "due30": "due30 > 0", "incomplete": "incomplete > 0",
               "paid": "paid = nodes"}.get(status, "1=1")
+    return grouped, having, gargs
+
+
+@app.get("/api/payments/facets")
+def payment_facets(status: str = "pending", q: str = "", year: str = "", project: str = "", user=Depends(payments_user)):
+    """Years and projects left to choose in payment tracking, each under all other filters."""
+    if not _has(user, "module.projects"):
+        project = ""
+    grouped, having, args = _payment_groups(user, status, q, "", project)
+    out = {"year": [r["v"] for r in db.q(f"SELECT DISTINCT {YEAR_SQL} v FROM contracts WHERE id IN "
+                                         f"(SELECT contract_id FROM ({grouped}) g WHERE {having}) ORDER BY v DESC", args) if r["v"]]}
+    if _has(user, "module.projects"):
+        grouped, having, args = _payment_groups(user, status, q, year, "")
+        out.update(_facet_projects(user, f"contracts.id IN (SELECT contract_id FROM ({grouped}) g WHERE {having})", args))
+    return out
+
+
+@app.get("/api/payments/contracts")
+def payment_contracts(status: str = "pending", q: str = "", year: str = "", project: str = "", page: int = 1,
+                      page_size: int = 20, user=Depends(payments_user)):
+    """Payment tracking grouped by contract: one row per contract that has payment nodes. status: see _payment_groups."""
+    today = payments.today()
+    grouped, having, gargs = _payment_groups(user, status, q, year, project)
     total = db.q(f"SELECT count(*) n FROM ({grouped}) g WHERE {having}", gargs, one=True)["n"]
     page_size, page = min(max(page_size, 1), 100), max(page, 1)
-    rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, c.party_b, c.currency, "
+    rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, {suppliers.party_sql('c')} party_b, c.currency, "
                 f"{_project_name_sql(user, 'c')} FROM ({grouped}) g "
                 f"JOIN contracts c ON c.id=g.contract_id WHERE {having} "
                 f"ORDER BY g.overdue > 0 DESC, g.next_due IS NULL, g.next_due, g.contract_id DESC LIMIT ? OFFSET ?",
@@ -1377,7 +1727,7 @@ def payment_tracking(status: str = "", q: str = "", year: str = "", project: str
         args += [like, like]
     total = db.q("SELECT count(*) n " + sql, args, one=True)["n"]
     page_size, page = min(max(page_size, 1), 200), max(page, 1)
-    rows = db.q("SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, contracts.party_b, "
+    rows = db.q(f"SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, {PARTY_SQL} party_b, "
                 "(SELECT count(*) FROM payment_files f WHERE f.payment_id=p.id) files " + sql +
                 f" ORDER BY {ok}, p.due_date IS NULL, p.due_date, contracts.id DESC, p.seq LIMIT ? OFFSET ?",
                 args + [page_size, (page - 1) * page_size])
@@ -1387,99 +1737,26 @@ def payment_tracking(status: str = "", q: str = "", year: str = "", project: str
 
 
 # ================= export / backup =================
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def _xlsx_safe(v):
-    """Text from contracts must never become an Excel formula: prefix risky strings with a quote."""
-    if isinstance(v, str) and v.startswith(_FORMULA_START):
-        return "'" + v
-    return v
-
-
 @app.get("/api/export.xlsx")
 def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "",
-                year: str = "", dept: str = "", project: str = "", signing: str = "", user=Depends(require("contract.export"))):
+                year: str = "", dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "", open_ended: str = "", lang: str = "zh", user=Depends(require("contract.export"))):
     """Export the given ids, or else every contract matching the list filters (all pages, not just the one shown)."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
-
+    from urllib.parse import quote
+    from . import export
     if ids:
         allowed = set(access.visible_ids(user))
         id_list = [int(x) for x in ids.split(",") if x.strip().isdigit() and int(x) in allowed]
         rows = [db.q("SELECT * FROM contracts WHERE id=?", (i,), one=True) for i in id_list]
         rows = [r for r in rows if r]
     else:
-        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing)
+        where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing, supplier, pay_mode, open_ended)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
-    names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} if _has(user, "module.projects") else {}
+    names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} \
+        if _has(user, "module.projects") else None
     auth.log(user, "export", detail={"contracts": len(rows)})
-    wb = Workbook()
-    head_font = Font(bold=True, color="FFFFFF")
-    head_fill = PatternFill("solid", fgColor="1F3A5F")
-
-    def sheet(ws, headers, data, widths):
-        ws.append(headers)
-        for c in ws[1]:
-            c.font, c.fill = head_font, head_fill
-            c.alignment = Alignment(vertical="center", wrap_text=True)
-        for r in data:
-            ws.append([_xlsx_safe(v) for v in r])
-        for i, w in enumerate(widths):
-            ws.column_dimensions[chr(65 + i)].width = w
-        ws.freeze_panes = "A2"
-
-    ws = wb.active
-    ws.title = "合同 Contracts"
-    data = []
-    for r in rows:
-        d = json.loads(r["data_json"]) if r.get("data_json") else {}
-        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
-                     {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]), r["renewal_no"], r["party_a"], r["party_b"],
-                     r["signing_date"], r["effective_date"], r["start_date"], r["end_date"],
-                     (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
-                     (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
-                     r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
-                     d.get("summary_zh"), r["file_name"]])
-    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
-               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "期限 Term", "币种 Currency", "总金额 Total",
-               "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
-               "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 30, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
-
-    ws2 = wb.create_sheet("明细 Line items")
-    data = []
-    for r in rows:
-        for it in db.q("SELECT * FROM line_items WHERE contract_id=? ORDER BY seq", (r["id"],)):
-            data.append([r["id"], r["contract_no"], r["party_b"], it["seq"], it["category"], it["name"], it["name_zh"],
-                         it["description"], it["quantity"], it["unit"], it["unit_price"], it["amount"], it["currency"],
-                         it["page"]])
-    sheet(ws2, ["合同ID", "合同号 No.", "乙方 Party B", "序号", "类别 Category", "名称 Item", "中文名称", "描述 Description",
-                "数量 Qty", "单位 Unit", "单价 Unit price", "金额 Amount", "币种", "页码 Page"],
-          data, [8, 18, 28, 6, 22, 30, 22, 50, 8, 8, 12, 14, 8, 8])
-
-    ws3 = wb.create_sheet("付款 Payments") if _has(user, "module.payments") else None  # only with the payments module
-    data = []
-    for r in (rows if ws3 is not None else []):
-        for p in payments.export_rows(r["id"]):
-            data.append([r["id"], r["contract_no"], r["party_b"]] + p)
-    if ws3 is not None:
-        sheet(ws3, ["合同ID", "合同号 No.", "乙方 Party B", "期次", "付款条件 Trigger", "中文", "比例 %", "计划金额 Planned",
-                  "币种", "付款期限 Due rule", "计划日期 Due date", "状态 Status", "实付金额 Paid", "付款日期 Paid on",
-                  "备注 Note", "登记人 Recorded by", "凭证数 Proofs", "页码"], data,
-            [8, 18, 28, 6, 40, 30, 8, 14, 8, 36, 12, 14, 14, 12, 30, 12, 8, 6])
-
-    for w in [x for x in (ws, ws2, ws3) if x is not None]:
-        for row in w.iter_rows(min_row=2):
-            for c in row:
-                if isinstance(c.value, float):
-                    c.number_format = "#,##0.00"
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    name = f"contracts_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    buf, name = export.build(rows, user, lang, names, _has(user, "module.payments"))
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f"attachment; filename={name}"})
+                             headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
 
 
 @app.get("/api/backup")

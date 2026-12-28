@@ -422,9 +422,62 @@ def step_project_period(c):
             c.execute(f"ALTER TABLE projects ADD COLUMN {name} TEXT")
 
 
+# ---------------------------------------------------------------- step 14
+# Supplier list, links between contracts (renewal / supplementary agreement) and between projects (continues an earlier one).
+def step_suppliers_links(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS suppliers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        former_names TEXT,
+        category TEXT,
+        contact_name TEXT,
+        phone TEXT,
+        email TEXT,
+        tax_no TEXT,
+        note TEXT,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT,
+        created_by TEXT,
+        updated_at TEXT)""")
+    cols = _columns(c, "contracts")
+    for name, kind in (("supplier_id", "INTEGER REFERENCES suppliers(id) ON DELETE SET NULL"),
+                       ("parent_id", "INTEGER REFERENCES contracts(id) ON DELETE SET NULL"), ("relation", "TEXT")):
+        if name not in cols:
+            c.execute(f"ALTER TABLE contracts ADD COLUMN {name} {kind}")
+    if "parent_id" not in _columns(c, "projects"):
+        c.execute("ALTER TABLE projects ADD COLUMN parent_id INTEGER REFERENCES projects(id) ON DELETE SET NULL")
+    for table, name in (("contracts", "supplier_id"), ("contracts", "parent_id"), ("projects", "parent_id")):
+        c.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_{name} ON {table}({name})")
+    for r in c.execute("SELECT key, permissions FROM roles").fetchall():
+        perms = json.loads(r["permissions"] or "[]")
+        add = [p for p in ["module.suppliers"] + (["supplier.manage"] if r["key"] == "editor" else []) if p not in perms]
+        if add:
+            c.execute("UPDATE roles SET permissions=? WHERE key=?", (json.dumps(add + perms), r["key"]))
+
+
+# ---------------------------------------------------------------- step 15
+# How a contract is paid, open-ended contracts, IT projects.
+def step_payment_mode(c):
+    cols = _columns(c, "contracts")
+    for name, kind in (("payment_mode", "TEXT"), ("open_ended", "INTEGER"), ("period_amount", "REAL"),
+                       ("period_count", "INTEGER"), ("price_cap", "REAL")):
+        if name not in cols:
+            c.execute(f"ALTER TABLE contracts ADD COLUMN {name} {kind}")
+    if "is_it" not in _columns(c, "projects"):
+        c.execute("ALTER TABLE projects ADD COLUMN is_it INTEGER")      # 1 / 0 / NULL = not chosen yet
+
+
+# ---------------------------------------------------------------- step 16
+# How the supplier of a contract was found: exact / close (to be checked) / none / manual.
+def step_supplier_match(c):
+    if "supplier_match" not in _columns(c, "contracts"):
+        c.execute("ALTER TABLE contracts ADD COLUMN supplier_match TEXT")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
               step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
-              step_project_departments, step_project_period]
+              step_project_departments, step_project_period, step_suppliers_links,
+              step_payment_mode, step_supplier_match]
 LATEST = len(MIGRATIONS)
 
 

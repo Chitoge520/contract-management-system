@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import db
+from . import db, pricing
 
 PROOF_DIR_NAME = "payments"                 # inside data/files
 PROOF_TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -44,6 +44,16 @@ def for_contract(cid):
         r["files"] = files[r["id"]]
         r["state"] = state(r, day)
     return rows
+
+
+def for_project(pid, cond, args):
+    """Payment records (marked paid, or with proof attached) of the project's contracts that match cond, latest first."""
+    rows = db.q("SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, contracts.file_name contract_file "
+                f"FROM payments p JOIN contracts ON contracts.id=p.contract_id WHERE contracts.project_id=? AND {cond} "
+                "AND (p.status='paid' OR EXISTS (SELECT 1 FROM payment_files f WHERE f.payment_id=p.id)) "
+                "ORDER BY coalesce(p.paid_date,'9999') DESC, p.contract_id, p.seq", [pid] + list(args))
+    files, day = _files_for([r["id"] for r in rows]), today()
+    return [dict(r, files=files[r["id"]], state=state(r, day)) for r in rows]
 
 
 def summary(cid):
@@ -114,7 +124,7 @@ def sync_from_extraction(cid, data, conn=None):
 
 def _sync(c, cid, data):
     data = data or {}
-    terms = [t for t in (data.get("payment_terms") or []) if isinstance(t, dict)]
+    terms = pricing.schedule(data)
     total = db.to_float((data.get("amount") or {}).get("total_amount"))
     currency = (data.get("amount") or {}).get("currency")
     existing = [dict(r) for r in c.execute("SELECT * FROM payments WHERE contract_id=?", (cid,))]
@@ -295,11 +305,4 @@ def media_type(stored_name):
 
 STATE_TEXT = {"paid": "已付款 Paid", "incomplete": "待补全 Incomplete", "overdue": "已逾期 Overdue", "pending": "未付款 Pending"}
 
-
-def export_rows(cid):
-    """Rows for the Excel export (payments sheet)."""
-    rows = for_contract(cid)
-    return [[p["seq"], p["trigger_en"], p["trigger_zh"], p["percentage"], p["amount"], p["currency"], p["due_rule"],
-             p["due_date"], STATE_TEXT[p["state"]], p["paid_amount"], p["paid_date"],
-             p["note"], p["recorded_by"], len(p["files"]), p["page"]] for p in rows]
 
