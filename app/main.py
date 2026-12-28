@@ -765,6 +765,44 @@ def _project_name_sql(user, alias="contracts"):
             "AS project_name")
 
 
+def _facet_projects(user, where, args):
+    """Visible projects that have contracts matching the filter; "none" is True if some belong to no project."""
+    rows = db.q(f"SELECT id, name, code FROM projects WHERE {access.projects_sql(user)} AND id IN "
+                f"(SELECT project_id FROM contracts WHERE {where}) ORDER BY name", args)
+    none = db.q(f"SELECT 1 FROM contracts WHERE {where} AND project_id IS NULL LIMIT 1", args, one=True)
+    return {"projects": rows, "no_project": bool(none)}
+
+
+FACETS = {"type": "contract_type", "status": "status", "lifecycle": "lifecycle_status", "year": YEAR_SQL, "party": "party_b",
+          "signing": "CASE WHEN relation='supplement' THEN 'supplement' ELSE signing_kind END", "pay_mode": "payment_mode",
+          "open_ended": "CASE WHEN open_ended=1 THEN '1' ELSE '0' END"}
+
+
+@app.get("/api/contracts/facets")
+def contract_facets(q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "", year: str = "",
+                    dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "",
+                    open_ended: str = "", user=Depends(current_user)):
+    """Choices left in each filter of the ledger: the values found among the contracts that match all OTHER filters."""
+    can_projects = _has(user, "module.projects")
+    chosen = {"q": q, "type": type, "party": party, "status": status, "lifecycle": lifecycle, "year": year, "dept": dept,
+              "project": project if can_projects else "", "signing": signing, "supplier": supplier, "pay_mode": pay_mode,
+              "open_ended": open_ended}
+    out = {}
+    for key, col in FACETS.items():
+        where, args = _contract_filter(user, **{**chosen, key: ""})
+        out[key] = [r["v"] for r in db.q(f"SELECT DISTINCT {col} v FROM contracts WHERE {where} ORDER BY v", args) if r["v"]]
+    out["year"].reverse()
+    where, args = _contract_filter(user, **{**chosen, "dept": ""})
+    out["dept"] = [str(r["d"]) for r in db.q("SELECT DISTINCT department_id d FROM contract_departments WHERE contract_id IN "
+                                             f"(SELECT id FROM contracts WHERE {where})", args)]
+    if db.q(f"SELECT 1 FROM contracts WHERE {where} AND NOT EXISTS (SELECT 1 FROM contract_departments cd "
+            "WHERE cd.contract_id=contracts.id) LIMIT 1", args, one=True):
+        out["dept"].append("none")
+    if can_projects:
+        out.update(_facet_projects(user, *_contract_filter(user, **{**chosen, "project": ""})))
+    return out
+
+
 CONTRACT_ORDER = f" ORDER BY {YEAR_SQL} DESC, contracts.id DESC"
 
 
@@ -1574,10 +1612,8 @@ def delete_payment_file(fid: int, user=Depends(pay_user)):
     return {"ok": True}
 
 
-@app.get("/api/payments/contracts")
-def payment_contracts(status: str = "pending", q: str = "", year: str = "", project: str = "", page: int = 1,
-                      page_size: int = 20, user=Depends(payments_user)):
-    """Payment tracking grouped by contract: one row per contract that has payment nodes.
+def _payment_groups(user, status, q, year, project):
+    """(grouped SELECT with one row per contract that has payment nodes, HAVING-like condition, args).
     status: pending (something left to pay) / overdue / due30 / incomplete / paid (everything paid) / "" (all)."""
     where, args = _contract_filter(user, year=year, project=project)
     for word in q.split():
@@ -1595,6 +1631,29 @@ def payment_contracts(status: str = "pending", q: str = "", year: str = "", proj
     gargs = [today, today, today] + args
     having = {"pending": "paid < nodes", "overdue": "overdue > 0", "due30": "due30 > 0", "incomplete": "incomplete > 0",
               "paid": "paid = nodes"}.get(status, "1=1")
+    return grouped, having, gargs
+
+
+@app.get("/api/payments/facets")
+def payment_facets(status: str = "pending", q: str = "", year: str = "", project: str = "", user=Depends(payments_user)):
+    """Years and projects left to choose in payment tracking, each under all other filters."""
+    if not _has(user, "module.projects"):
+        project = ""
+    grouped, having, args = _payment_groups(user, status, q, "", project)
+    out = {"year": [r["v"] for r in db.q(f"SELECT DISTINCT {YEAR_SQL} v FROM contracts WHERE id IN "
+                                         f"(SELECT contract_id FROM ({grouped}) g WHERE {having}) ORDER BY v DESC", args) if r["v"]]}
+    if _has(user, "module.projects"):
+        grouped, having, args = _payment_groups(user, status, q, year, "")
+        out.update(_facet_projects(user, f"contracts.id IN (SELECT contract_id FROM ({grouped}) g WHERE {having})", args))
+    return out
+
+
+@app.get("/api/payments/contracts")
+def payment_contracts(status: str = "pending", q: str = "", year: str = "", project: str = "", page: int = 1,
+                      page_size: int = 20, user=Depends(payments_user)):
+    """Payment tracking grouped by contract: one row per contract that has payment nodes. status: see _payment_groups."""
+    today = payments.today()
+    grouped, having, gargs = _payment_groups(user, status, q, year, project)
     total = db.q(f"SELECT count(*) n FROM ({grouped}) g WHERE {having}", gargs, one=True)["n"]
     page_size, page = min(max(page_size, 1), 100), max(page, 1)
     rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, c.party_b, c.currency, "

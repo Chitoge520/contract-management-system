@@ -167,7 +167,7 @@ function signingOf(r) {
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf, projectOpts }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf, projectOpts, facetOf, facetList, facetProjects }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -299,6 +299,16 @@ const PickSelect = {
 };
 function projectOpts(list, none) {   // none: entry for contracts without a project, for filters
   return (none ? [{ value: 'none', label: t('noProject') }] : []).concat((list || []).map(p => ({ value: none ? String(p.id) : p.id, label: p.name, sub: p.code || '' })));
+}
+
+// linked filters: the choices the server still offers (see /api/contracts/facets), and the one that is selected
+function facetOf(list, offered, chosen) { return offered ? list.filter(x => offered.includes(x) || x === chosen) : list; }
+function facetList(offered, chosen) { const l = offered || []; return !chosen || l.includes(chosen) ? l : [chosen].concat(l); }
+function facetProjects(fc, all, chosen) {
+  if (!fc.projects) return [];
+  const own = chosen && chosen !== 'none' && !fc.projects.some(p => String(p.id) === String(chosen)) ? all.filter(p => String(p.id) === String(chosen)) : [];
+  const l = projectOpts(own.concat(fc.projects), true);
+  return fc.no_project || chosen === 'none' ? l : l.slice(1);
 }
 
 // contract picker: options come from /api/contracts/options
@@ -588,7 +598,7 @@ const SearchResults = {
 const ListView = {
   mixins: [mixin], components: { SearchResults, ContractPick, PickSelect },
   setup() {
-    const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 });
+    const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 }); const facets = ref({});
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
     const up = reactive({ total: 0, done: 0, created: 0 });
     const f = reactive({ q: '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: '', supplier: '', pay_mode: '', open_ended: '' });
@@ -610,10 +620,10 @@ const ListView = {
       const my = ++seq;
       const p = filterParams(); p.set('page', page.value); p.set('page_size', pageSize.value);
       try {
-        const [r, s] = await Promise.all([api('/api/contracts?' + p.toString()), api('/api/stats')]);
+        const [r, s, fc] = await Promise.all([api('/api/contracts?' + p.toString()), api('/api/stats'), api('/api/contracts/facets?' + filterParams().toString())]);
         if (my !== seq) return;
         if (!r.rows.length && r.total && page.value > 1) { page.value = Math.ceil(r.total / pageSize.value); return load(); }
-        rows.value = r.rows; total.value = r.total; stats.value = s;
+        rows.value = r.rows; total.value = r.total; stats.value = s; facets.value = fc;
       } catch (e) { ElMessage.error(e.message); }
       loading.value = false;
       clearTimeout(timer);
@@ -672,7 +682,7 @@ const ListView = {
     // every contract that matches the filters, on all pages
     function exportXlsx() { location.href = '/api/export.xlsx?' + filterParams().toString(); }
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
-    return { projects, depts, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
+    return { projects, depts, facets, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
       onDialogClosed, exportXlsx, titleOf, link, options, linkReady, uploadData, openUpload, pickParent, supplierName, RELATIONS, PAY_MODES, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
   },
   template: `
@@ -695,24 +705,24 @@ const ListView = {
     <div class="filters">
       <el-input v-model="f.q" :placeholder="t('search')" clearable class="grow" size="large"><template #prefix><el-icon><Search /></el-icon></template></el-input>
       <el-select v-model="f.type" :placeholder="t('type')" clearable style="width:140px">
-        <el-option v-for="x in TYPES" :key="x" :value="x" :label="t('t_' + x)" /></el-select>
+        <el-option v-for="x in facetOf(TYPES, facets.type, f.type)" :key="x" :value="x" :label="t('t_' + x)" /></el-select>
       <el-select v-model="f.signing" :placeholder="t('signingKind')" clearable style="width:120px">
-        <el-option v-for="x in SIGNINGS.concat('supplement')" :key="x" :value="x" :label="t('k_' + x)" /></el-select>
+        <el-option v-for="x in facetOf(SIGNINGS.concat('supplement'), facets.signing, f.signing)" :key="x" :value="x" :label="t('k_' + x)" /></el-select>
       <el-select v-model="f.pay_mode" :placeholder="t('payMode')" clearable style="width:120px">
-        <el-option v-for="x in PAY_MODES" :key="x" :value="x" :label="t('pm_' + x)" /></el-select>
+        <el-option v-for="x in facetOf(PAY_MODES, facets.pay_mode, f.pay_mode)" :key="x" :value="x" :label="t('pm_' + x)" /></el-select>
       <el-select v-model="f.open_ended" :placeholder="t('openEnded')" clearable style="width:120px">
-        <el-option value="1" :label="t('openYes')" /><el-option value="0" :label="t('openNo')" /></el-select>
-      <PickSelect v-model="f.party" empty-value="" :options="stats.parties.map(x => ({ value: x, label: x }))" :placeholder="t('party')" style="width:220px" />
+        <el-option v-for="x in facetOf(['1', '0'], facets.open_ended, f.open_ended)" :key="x" :value="x" :label="t(x === '1' ? 'openYes' : 'openNo')" /></el-select>
+      <PickSelect v-model="f.party" empty-value="" :options="facetList(facets.party, f.party).map(x => ({ value: x, label: x }))" :placeholder="t('party')" style="width:220px" />
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px">
-        <el-option v-for="x in stats.years" :key="x" :value="x" :label="x" /></el-select>
+        <el-option v-for="x in facetList(facets.year, f.year)" :key="x" :value="x" :label="x" /></el-select>
       <el-select v-model="f.status" :placeholder="t('status')" clearable style="width:130px">
-        <el-option v-for="x in STATUSES" :key="x" :value="x" :label="t('s_' + x)" /></el-select>
+        <el-option v-for="x in facetOf(STATUSES, facets.status, f.status)" :key="x" :value="x" :label="t('s_' + x)" /></el-select>
       <el-select v-if="depts.length" v-model="f.dept" :placeholder="t('department')" clearable style="width:150px">
-        <el-option value="none" :label="t('companyWide')" />
-        <el-option v-for="d in depts" :key="d.id" :value="String(d.id)" :label="d.name" /></el-select>
+        <el-option v-if="facetOf(['none'], facets.dept, f.dept).length" value="none" :label="t('companyWide')" />
+        <el-option v-for="d in depts.filter(x => facetOf([String(x.id)], facets.dept, f.dept).length)" :key="d.id" :value="String(d.id)" :label="d.name" /></el-select>
       <el-select v-model="f.lifecycle" :placeholder="t('lifecycle')" clearable style="width:130px">
-        <el-option v-for="x in LIFECYCLES" :key="x" :value="x" :label="t('l_' + x)" /></el-select>
-      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="projectOpts(projects, true)" :placeholder="t('project')" style="width:200px" />
+        <el-option v-for="x in facetOf(LIFECYCLES, facets.lifecycle, f.lifecycle)" :key="x" :value="x" :label="t('l_' + x)" /></el-select>
+      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="facetProjects(facets, projects, f.project)" :placeholder="t('project')" style="width:200px" />
     </div>
 
     <div v-if="f.supplier" class="mb"><el-tag closable @close="f.supplier = ''">{{ t('supplier') }}：{{ supplierName }}</el-tag></div>
@@ -1020,7 +1030,7 @@ const PaymentsView = {
   setup() {
     const f = reactive({ status: store.route.query.status || 'pending', q: '', year: '', project: store.route.query.project || '' });
     const rows = ref([]); const total = ref(0); const page = ref(1); const pageSize = ref(20); const today = ref(todayStr());
-    const loading = ref(true); const years = ref([]); const expanded = ref([]); const table = ref(null); const projects = ref([]);
+    const loading = ref(true); const facets = ref({}); const expanded = ref([]); const table = ref(null); const projects = ref([]);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
     let debounce = null, seq = 0;
     async function load(keepOrder) {
@@ -1030,19 +1040,18 @@ const PaymentsView = {
       if (f.year) p.set('year', f.year);
       if (f.project) p.set('project', f.project);
       try {
-        const r = await api('/api/payments/contracts?' + p.toString());
+        const [r, fc] = await Promise.all([api('/api/payments/contracts?' + p.toString()), api('/api/payments/facets?' + p.toString())]);
         if (my !== seq) return;
         let list = r.rows;
         if (keepOrder === true) {  // after recording a payment: update the figures, don't make the open contract jump
           const pos = new Map(rows.value.map((x, i) => [x.contract_id, i]));
           list = [...list].sort((a, b) => (pos.has(a.contract_id) ? pos.get(a.contract_id) : 1e9) - (pos.has(b.contract_id) ? pos.get(b.contract_id) : 1e9));
         }
-        rows.value = list; total.value = r.total; today.value = r.today;
+        rows.value = list; total.value = r.total; today.value = r.today; facets.value = fc;
       } catch (e) { ElMessage.error(e.message); }
       loading.value = false;
     }
     function refresh() { load(true); }
-    api('/api/stats').then(s => { years.value = s.years; }).catch(() => {});
     function firstPage() { page.value = 1; expanded.value = []; load(); }
     watch(() => [f.status, f.year, f.project], firstPage);
     watch(() => f.q, () => { clearTimeout(debounce); debounce = setTimeout(firstPage, 300); });
@@ -1051,7 +1060,7 @@ const PaymentsView = {
     function onPage(n) { page.value = n; expanded.value = []; load(); window.scrollTo(0, 0); }
     function toggle(row) { table.value && table.value.toggleRowExpansion(row); }
     function onExpand(row, list) { expanded.value = list.map(r => r.contract_id); }
-    return { f, rows, total, page, pageSize, today, loading, years, projects, expanded, table, load, refresh, contractTitle, onPage, toggle, onExpand, go };
+    return { f, rows, total, page, pageSize, today, loading, facets, projects, expanded, table, load, refresh, contractTitle, onPage, toggle, onExpand, go };
   },
   template: `
   <div>
@@ -1066,8 +1075,8 @@ const PaymentsView = {
         <el-radio-button value="">{{ t('payAll') }}</el-radio-button>
       </el-radio-group>
       <el-input v-model="f.q" :placeholder="t('paySearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
-      <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px"><el-option v-for="y in years" :key="y" :value="y" :label="y" /></el-select>
-      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="projectOpts(projects, true)" :placeholder="t('project')" style="width:200px" />
+      <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px"><el-option v-for="y in facetList(facets.year, f.year)" :key="y" :value="y" :label="y" /></el-select>
+      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="facetProjects(facets, projects, f.project)" :placeholder="t('project')" style="width:200px" />
     </div>
     <div class="panel" v-loading="loading">
       <el-table v-if="rows.length" ref="table" :data="rows" row-key="contract_id" style="width:100%" class="pay-contracts"
