@@ -1380,7 +1380,8 @@ const SuppliersView = {
   mixins: [mixin],
   setup() {
     const rows = ref([]); const loading = ref(true); const page = ref(1); const size = 50;
-    const f = reactive({ q: '', state: 'active' }); const q = toRef(f, 'q'); const state = toRef(f, 'state');
+    const f = reactive({ q: '', state: 'active', id: '' });   // id: one supplier, opened from a contract
+    const q = toRef(f, 'q'); const state = toRef(f, 'state');
     const { filterOn, clearFilters } = keepFilters('suppliers', f, page);
     const dlg = ref(false); const busy = ref(false); const form = reactive({}); const file = ref(null); const result = ref(null); const importing = ref(false);
     async function load() {
@@ -1390,10 +1391,11 @@ const SuppliersView = {
     onMounted(load);
     const shown = computed(() => {
       const w = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (f.id) return rows.value.filter(s => String(s.id) === String(f.id));
       return rows.value.filter(s => (state.value === 'linked' ? s.contracts : state.value === 'all' || !!s.active === (state.value === 'active'))
         && w.every(x => SUP_FIELDS.some(k => (s[k] || '').toLowerCase().includes(x))));
     });
-    watch([q, state], () => { page.value = 1; });
+    watch([q, state], () => { page.value = 1; f.id = ''; });
     const paged = computed(() => shown.value.slice((page.value - 1) * size, page.value * size));
     function open(s) { Object.assign(form, { id: s ? s.id : null, active: s ? !!s.active : true, contracts: s ? s.contracts : 0 }); SUP_FIELDS.forEach(k => { form[k] = s && s[k] || ''; }); dlg.value = true; }
     async function save() {
@@ -1447,8 +1449,8 @@ const SuppliersView = {
         <el-table-column v-if="vw >= 700" :label="t('sf_contact_name')" min-width="120"><template #default="{ row }"><span class="pre">{{ row.contact_name || '—' }}</span></template></el-table-column>
         <el-table-column v-if="vw >= 900" :label="t('sf_phone')" width="182"><template #default="{ row }"><span class="pre num">{{ row.phone || '—' }}</span></template></el-table-column>
         <el-table-column v-if="vw >= 1200" :label="t('sf_email')" min-width="190"><template #default="{ row }"><span class="pre">{{ row.email || '—' }}</span></template></el-table-column>
-        <el-table-column :label="t('contractCount')" width="86" align="right"><template #default="{ row }">
-          <a v-if="row.contracts" class="num" :href="'#/?supplier=' + row.id">{{ row.contracts }}</a><span v-else class="num muted">0</span></template></el-table-column>
+        <el-table-column :label="t('contractCount')" width="100" align="right"><template #default="{ row }">
+          <a v-if="row.contracts" class="num" :href="'#/?supplier=' + row.id">{{ t('viewN', { n: row.contracts }) }}</a><span v-else class="num muted">0</span></template></el-table-column>
         <el-table-column v-if="can('supplier.manage')" width="70" align="right"><template #default="{ row }"><el-button link type="primary" size="small" @click="open(row)">{{ t('edit') }}</el-button></template></el-table-column>
       </el-table>
       <el-empty v-else-if="!loading" :description="rows.length ? t('noMatch') : t('supNone')" />
@@ -2091,7 +2093,7 @@ const DetailView = {
             <el-button v-if="can('contract.edit') && !c.project_hidden" link type="primary" size="small" @click="openProject">{{ t('changeProject') }}</el-button>
           </span>
           <span v-if="can('module.suppliers')" class="dept-line"><el-icon><Shop /></el-icon>
-            <a v-if="c.supplier" href="#" @click.prevent="go('list', null, { supplier: c.supplier.id })">{{ c.supplier.name }}</a>
+            <a v-if="c.supplier" href="#" @click.prevent="go('suppliers', null, { id: c.supplier.id })">{{ c.supplier.name }}</a>
             <span v-else class="muted">{{ t('noSupplier') }}</span>
             <el-button v-if="can('contract.edit')" link type="primary" size="small" @click="openSupplier">{{ t('changeSupplier') }}</el-button>
           </span>
