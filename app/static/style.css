@@ -397,6 +397,8 @@ mark { background: #FFE9A8; }
 .money { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 4px; font-variant-numeric: tabular-nums; }
 .money .amt { white-space: nowrap; }
 .money .cur { color: var(--ink-3); font-size: 12px; }
+.el-table .row-accepted td.el-table__cell { background: #e3f4e8; }
+.el-table .row-accepted:hover td.el-table__cell { background: #d5eddc; }
 .el-table .row-overdue td.el-table__cell, .el-table .row-overdue td.el-table-fixed-column--right { background: #fff6f6; }
 .money .amt + span:empty { display: none; }
 

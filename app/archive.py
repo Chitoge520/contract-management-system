@@ -97,6 +97,12 @@ def files_for(pid):
     return db.q(f"SELECT {FILE_COLS} FROM project_files WHERE project_id=? ORDER BY stage_id, id", (pid,))
 
 
+def accepted():
+    """Ids of the projects that have a file in an acceptance stage (a stage whose name says 验收 or acceptance)."""
+    return {r["project_id"] for r in db.q("SELECT DISTINCT f.project_id FROM project_files f JOIN project_stages s ON s.id=f.stage_id "
+                                          "WHERE s.name LIKE '%验收%' OR lower(s.name) LIKE '%acceptance%'")}
+
+
 def counts():
     """{project_id: number of archived files}"""
     return {r["project_id"]: r["n"] for r in db.q("SELECT project_id, count(*) n FROM project_files GROUP BY project_id")}

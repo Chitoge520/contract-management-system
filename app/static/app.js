@@ -1305,9 +1305,9 @@ const ProjectsView = {
       <div class="period-filter"><span class="muted">{{ t('projectPeriod') }}</span><MonthRange :from="span.from" :to="span.to" @change="(a, b) => { span.from = a; span.to = b; }" /></div>
       <el-button v-if="filterOn" link type="primary" @click="clearFilters">{{ t('clearFilters') }}</el-button></div>
     <div class="panel" v-loading="loading">
-      <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" row-class-name="click">
+      <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" :row-class-name="({ row }) => row.accepted ? 'click row-accepted' : 'click'">
         <el-table-column :label="t('project')" min-width="180">
-          <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a> <el-tag v-if="row.is_it" size="small" effect="plain">{{ t('itYes') }}</el-tag>
+          <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a> <el-tag v-if="row.is_it" size="small" effect="plain">{{ t('itYes') }}</el-tag> <el-tag v-if="row.accepted" type="success" effect="dark" size="small">{{ t('accepted') }}</el-tag>
             <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div>
             <div v-if="row.start_month" class="small num">{{ projectPeriod(row) }}</div>
             <ProjectLinks :p="row" />
@@ -1641,7 +1641,7 @@ const ProjectArchiveView = {
       <div><el-button link @click="go('projects')"><el-icon><ArrowLeft /></el-icon>{{ t('navProjects') }}</el-button>
         <h1>{{ p ? p.name : '' }}</h1><div class="sub" v-if="p && (p.code || p.note)">{{ [p.code, p.note].filter(Boolean).join(' · ') }}</div>
         <div v-if="p && p.start_month" class="small">{{ t('projectPeriod') }}：<span class="num">{{ projectPeriod(p) }}</span></div>
-        <div v-if="p && p.is_it"><el-tag size="small" effect="plain">{{ t('itYes') }}</el-tag></div>
+        <div v-if="p && (p.is_it || p.accepted)"><el-tag v-if="p.is_it" size="small" effect="plain">{{ t('itYes') }}</el-tag> <el-tag v-if="p.accepted" type="success" effect="dark" size="small">{{ t('accepted') }}</el-tag></div>
         <ProjectLinks v-if="p" :p="p" />
         <ProjectDepts v-if="p && depts.length" :p="p" /></div>
       <div class="actions"><el-button v-if="p && files.length" tag="a" :href="'/api/projects/' + p.id + '/archive.zip'"><el-icon><Download /></el-icon>{{ t('arcDownloadAll', { n: files.length, s: fileSize(files.reduce((x, f) => x + (f.size || 0), 0)) }) }}</el-button>
@@ -2064,7 +2064,7 @@ const DetailView = {
         </div>
         <div class="meta-row people">
           <span v-if="can('module.projects')" class="dept-line"><el-icon><FolderOpened /></el-icon>
-            <a v-if="c.project" href="#" @click.prevent="go('list', null, { project: c.project.id })">{{ c.project.name }}</a>
+            <a v-if="c.project" href="#" @click.prevent="go('project', c.project.id)">{{ c.project.name }}</a>
             <span v-else class="muted">{{ c.project_hidden ? t('projectOfOtherDept') : t('noProject') }}</span>
             <el-button v-if="can('contract.edit') && !c.project_hidden" link type="primary" size="small" @click="openProject">{{ t('changeProject') }}</el-button>
           </span>

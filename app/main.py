@@ -1297,12 +1297,13 @@ def list_projects(user=Depends(projects_user)):
         values.setdefault(r["project_id"], []).append({"currency": r["currency"] or "", "total": round(r["total"], 2)})
     out = []
     archived = archive.counts()
+    accepted = archive.accepted()
     depts = access.project_departments()
     spent = _project_spent(user)
     for p in db.q(f"SELECT * FROM projects WHERE {access.projects_sql(user)} ORDER BY name COLLATE NOCASE"):
         s = stats.get(p["id"]) or {}
         out.append(dict(p, departments=depts.get(p["id"], []), contracts=s.get("contracts", 0), nodes=s.get("nodes", 0), paid=s.get("paid", 0),
-                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0),
+                        overdue=s.get("overdue", 0), values=values.get(p["id"], []), files=archived.get(p["id"], 0), accepted=p["id"] in accepted,
                         spent=None if spent is None else spent.get(p["id"], [])))
     # reminder about contracts without a project: only for people who can put them into one
     none = db.q(f"SELECT count(*) n FROM contracts WHERE project_id IS NULL AND {cond}", args, one=True)["n"] \
@@ -1401,7 +1402,7 @@ def project_archive(pid: int, user=Depends(projects_user)):
     for f in files:
         count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
     spent = _project_spent(user)
-    p = dict(p, spent=None if spent is None else spent.get(pid, []))
+    p = dict(p, spent=None if spent is None else spent.get(pid, []), accepted=pid in archive.accepted())
     return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
 
 
