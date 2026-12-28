@@ -97,10 +97,14 @@ def files_for(pid):
     return db.q(f"SELECT {FILE_COLS} FROM project_files WHERE project_id=? ORDER BY stage_id, id", (pid,))
 
 
-def accepted():
-    """Ids of the projects that have a file in an acceptance stage (a stage whose name says 验收 or acceptance)."""
-    return {r["project_id"] for r in db.q("SELECT DISTINCT f.project_id FROM project_files f JOIN project_stages s ON s.id=f.stage_id "
-                                          "WHERE s.name LIKE '%验收%' OR lower(s.name) LIKE '%acceptance%'")}
+def accepted(today):
+    """{project_id: "full" | "partial"} for projects with a file in an acceptance stage (name says 验收 or acceptance).
+    "partial": deliveries go on, because an open-ended contract is still in force and the project period has not ended."""
+    return {r["project_id"]: "partial" if r["going_on"] else "full" for r in db.q(
+        "SELECT p.id project_id, (p.end_month IS NULL OR p.end_month>=?) AND EXISTS (SELECT 1 FROM contracts c WHERE c.project_id=p.id "
+        "AND c.open_ended=1 AND coalesce(c.lifecycle_status,'active') NOT IN ('completed','terminated')) going_on "
+        "FROM projects p WHERE p.id IN (SELECT f.project_id FROM project_files f JOIN project_stages s ON s.id=f.stage_id "
+        "WHERE s.name LIKE '%验收%' OR lower(s.name) LIKE '%acceptance%')", (today[:7],))}
 
 
 def counts():
