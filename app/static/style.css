@@ -437,6 +437,7 @@ mark { background: #FFE9A8; }
 .portal-link-auth { position: absolute; top: 18px; left: 18px; margin: 0; }
 
 /* project archive by stage */
+.arc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 14px 12px 8px; }
 h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .stage-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .stage-chip { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px;

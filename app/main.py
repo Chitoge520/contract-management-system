@@ -1394,6 +1394,14 @@ def save_stages(body: dict = Body(...), user=Depends(admin)):
     return archive.stages()
 
 
+def _project_payments(pid, user):
+    """Payment records of the project that this user may see: needs the payments module and access to the contract."""
+    if not _has(user, "module.payments"):
+        return []
+    cond, args = access.visible_sql(user, "contracts")
+    return payments.for_project(pid, cond, args)
+
+
 @app.get("/api/projects/{pid}/archive")
 def project_archive(pid: int, user=Depends(projects_user)):
     p = _project(pid, user)
@@ -1403,14 +1411,15 @@ def project_archive(pid: int, user=Depends(projects_user)):
         count[f["stage_id"]] = count.get(f["stage_id"], 0) + 1
     spent = _project_spent(user)
     p = dict(p, spent=None if spent is None else spent.get(pid, []), accepted=archive.accepted(payments.today()).get(pid))
-    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
+    return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files,
+            "settlement_stage": archive.settlement_stage(), "payments": _project_payments(pid, user)}
 
 
 @app.get("/api/projects/{pid}/archive.zip")
 def download_project_archive(pid: int, user=Depends(projects_user)):
     """All archived files of a project in one ZIP, one folder per stage."""
     p = _project(pid, user)
-    entries = archive.zip_entries(pid)
+    entries = archive.zip_entries(pid, _project_payments(pid, user))
     auth.log(user, "project_archive_download", detail={"project": p["name"], "files": len(entries)})
     name = f"{archive.safe_name(p['name'], 80)}_归档_{payments.today().replace('-', '')}.zip"
     return StreamingResponse(archive.zip_stream(entries), media_type="application/zip",

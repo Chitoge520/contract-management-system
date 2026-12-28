@@ -1605,7 +1605,7 @@ const ProjectArchiveView = {
     async function load() {
       try {
         const r = await api('/api/projects/' + props.id + '/archive');
-        p.value = r.project; stages.value = r.stages; files.value = r.files;
+        p.value = r.project; stages.value = r.stages; files.value = r.files; pays.value = r.payments; settle.value = r.settlement_stage;
         if (!stages.value.some(s => s.id === cur.value)) cur.value = stages.value.length ? stages.value[0].id : null;
       } catch (e) { ElMessage.error(e.message); }
       loading.value = false;
@@ -1613,7 +1613,11 @@ const ProjectArchiveView = {
     onMounted(load);
     const shown = computed(() => files.value.filter(f => f.stage_id === cur.value));
     const curName = computed(() => (stages.value.find(s => s.id === cur.value) || {}).name || '');
-    function count(sid) { return files.value.filter(f => f.stage_id === sid).length; }
+    const pays = ref([]); const settle = ref(null);   // payment records, shown in the settlement stage
+    const records = computed(() => settle.value ? pays.value : []);
+    function count(sid) { return files.value.filter(f => f.stage_id === sid).length + (sid === settle.value ? pays.value.length : 0); }
+    const allFiles = computed(() => files.value.concat(...records.value.map(r => r.files)));
+    function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.contract_file; }
     const ups = ref([]);   // uploads in progress: { uid, name, pct }
     function beforeUpload(f) {
       if (f.size > 500 * 1024 * 1024) { ElMessage.error(t('archiveTooBig', { n: f.name })); return false; }
@@ -1633,7 +1637,7 @@ const ProjectArchiveView = {
       try { await api('/api/project-files/' + f.id, { method: 'DELETE' }); files.value = files.value.filter(x => x.id !== f.id); ElMessage.success(t('deleted')); }
       catch (e) { ElMessage.error(e.message); }
     }
-    return { projectPeriod, depts, p, stages, files, loading, cur, shown, curName, count, ups, beforeUpload, onProgress, onUploaded, onUploadError, remove, fileSize, go };
+    return { settle, records, allFiles, titleOf, PAY_TAG, projectPeriod, depts, p, stages, files, loading, cur, shown, curName, count, ups, beforeUpload, onProgress, onUploaded, onUploadError, remove, fileSize, go };
   },
   template: `
   <div v-loading="loading">
@@ -1644,7 +1648,7 @@ const ProjectArchiveView = {
         <div v-if="p && (p.is_it || p.accepted)"><el-tag v-if="p.is_it" size="small" effect="plain">{{ t('itYes') }}</el-tag> <el-tag v-if="p.accepted" :type="p.accepted === 'full' ? 'success' : 'warning'" effect="dark" size="small">{{ t('accepted_' + p.accepted) }}</el-tag></div>
         <ProjectLinks v-if="p" :p="p" />
         <ProjectDepts v-if="p && depts.length" :p="p" /></div>
-      <div class="actions"><el-button v-if="p && files.length" tag="a" :href="'/api/projects/' + p.id + '/archive.zip'"><el-icon><Download /></el-icon>{{ t('arcDownloadAll', { n: files.length, s: fileSize(files.reduce((x, f) => x + (f.size || 0), 0)) }) }}</el-button>
+      <div class="actions"><el-button v-if="p && (files.length || records.length)" tag="a" :href="'/api/projects/' + p.id + '/archive.zip'"><el-icon><Download /></el-icon>{{ t('arcDownloadAll', { n: allFiles.length, s: fileSize(allFiles.reduce((x, f) => x + (f.size || 0), 0)) }) }}</el-button>
         <el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
     </div>
     <div v-if="p && p.budget" class="card budget-card"><h2>{{ p.spent ? t('budgetExec') : t('budget') }}</h2><BudgetBar :p="p" /></div>
@@ -1666,6 +1670,24 @@ const ProjectArchiveView = {
           <el-progress :percentage="u.pct" :stroke-width="6" :show-text="false" />
           <span class="muted small num">{{ u.pct < 100 ? u.pct + '%' : t('archiveProcessing') }}</span></div>
       </div>
+      <template v-if="cur === settle && records.length">
+        <div class="arc-head"><b>{{ t('arcPayments') }}</b><span class="muted small">{{ t('arcPaymentsTip') }}</span></div>
+        <el-table :data="records" style="width:100%" class="mb">
+          <el-table-column :label="t('arcPayment')" min-width="230"><template #default="{ row }">
+            <a class="t-title" :href="'#/c/' + row.contract_id + '?tab=payments'">{{ titleOf(row) }}</a>
+            <div class="small muted">{{ [row.contract_no, t('arcNode', { n: row.seq })].filter(Boolean).join(' · ') }}</div>
+            <div class="small">{{ lang === 'zh' ? (row.trigger_zh || row.trigger_en) : (row.trigger_en || row.trigger_zh) }}</div>
+            <div v-if="vw < 760" class="small"><span class="cur">{{ row.currency }}</span> {{ row.paid_amount != null ? fmt(row.paid_amount) : '—' }} · {{ row.paid_date || '—' }}</div></template></el-table-column>
+          <el-table-column v-if="vw >= 760" :label="t('payPaid')" width="160" align="right"><template #default="{ row }">
+            <span v-if="row.paid_amount != null" class="money"><span class="cur">{{ row.currency }}</span> <span class="amt">{{ fmt(row.paid_amount) }}</span></span><span v-else class="muted">—</span></template></el-table-column>
+          <el-table-column v-if="vw >= 760" :label="t('arcPaidOn')" width="130"><template #default="{ row }"><span class="num">{{ row.paid_date || '—' }}</span></template></el-table-column>
+          <el-table-column v-if="vw >= 760" :label="t('payStatus')" width="90"><template #default="{ row }"><el-tag :type="PAY_TAG[row.state]" size="small">{{ t('ps_' + row.state) }}</el-tag></template></el-table-column>
+          <el-table-column :label="t('payProofShort')" :min-width="vw >= 760 ? 200 : 120"><template #default="{ row }">
+            <div v-for="fl in row.files" :key="fl.id" class="proof-link wide"><a :href="'/api/payment-files/' + fl.id" target="_blank" rel="noopener"><el-icon><Paperclip /></el-icon>{{ fl.file_name }}</a></div>
+            <span v-if="!row.files.length" class="muted small">{{ t('arcNoProof') }}</span></template></el-table-column>
+        </el-table>
+        <div v-if="shown.length" class="arc-head"><b>{{ t('arcUploaded') }}</b></div>
+      </template>
       <el-table v-if="shown.length" :data="shown" style="width:100%">
         <el-table-column :label="t('arcFile')" min-width="240">
           <template #default="{ row }"><a :href="'/api/project-files/' + row.id" target="_blank" rel="noopener" class="t-title">{{ row.file_name }}</a></template></el-table-column>
@@ -1678,7 +1700,7 @@ const ProjectArchiveView = {
             <el-button v-if="can('project.manage')" link type="danger" size="small" @click="remove(row)">{{ t('remove') }}</el-button>
           </div></template></el-table-column>
       </el-table>
-      <el-empty v-else-if="!loading" :description="t('archiveEmpty')" :image-size="60" />
+      <el-empty v-else-if="!loading && !(cur === settle && records.length)" :description="t('archiveEmpty')" :image-size="60" />
     </div>
   </div>`,
 };

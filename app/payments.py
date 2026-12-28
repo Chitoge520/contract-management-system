@@ -46,6 +46,16 @@ def for_contract(cid):
     return rows
 
 
+def for_project(pid, cond, args):
+    """Payment records (marked paid, or with proof attached) of the project's contracts that match cond, latest first."""
+    rows = db.q("SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, contracts.file_name contract_file "
+                f"FROM payments p JOIN contracts ON contracts.id=p.contract_id WHERE contracts.project_id=? AND {cond} "
+                "AND (p.status='paid' OR EXISTS (SELECT 1 FROM payment_files f WHERE f.payment_id=p.id)) "
+                "ORDER BY coalesce(p.paid_date,'9999') DESC, p.contract_id, p.seq", [pid] + list(args))
+    files, day = _files_for([r["id"] for r in rows]), today()
+    return [dict(r, files=files[r["id"]], state=state(r, day)) for r in rows]
+
+
 def summary(cid):
     return summaries([cid]).get(cid)
 

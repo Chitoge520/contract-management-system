@@ -170,11 +170,41 @@ def safe_name(name, limit=150):
     return s
 
 
-def zip_entries(pid):
+def settlement_stage():
+    """Id of the stage that shows the payment records (name says 结算 or settlement); None if there is no such stage."""
+    return next((s["id"] for s in stages() if "结算" in s["name"] or "settle" in s["name"].lower()), None)
+
+
+def _payment_entries(folder, records):
+    """Payment records in the ZIP: a list in Excel, and one folder with the proof files per record."""
+    from . import export, payments
+    out, used = [("%s/付款记录.xlsx" % folder, export.payment_list(records), db.now())], set()
+    for r in records:
+        name = r["contract_no"] or r["title_zh"] or r["title"] or r["contract_file"]
+        sub = safe_name(f"付款_{name[:60]}_第{r['seq']}期" + (f"_{r['paid_date']}" if r["paid_date"] else ""), 100)
+        base, n = sub, 1
+        while sub.lower() in used:
+            n += 1
+            sub = f"{base} ({n})"
+        used.add(sub.lower())
+        for i, f in enumerate(r["files"], 1):
+            path = payments.proof_dir() / payments.get_file(f["id"])["stored_name"]
+            if not path.exists():
+                raise HTTPException(500, f"服务器上缺少文件「{f['file_name']}」，请联系管理员 / File missing on the server: {f['file_name']}")
+            file = safe_name(f["file_name"])
+            if sum(safe_name(x["file_name"]).lower() == file.lower() for x in r["files"]) > 1:
+                file = f"{i}_{file}"
+            out.append((f"{folder}/{sub}/{file}", path, f["uploaded_at"]))
+    return out
+
+
+def zip_entries(pid, records=()):
     """[(path in the ZIP, path on disk, uploaded_at)]: one folder per stage, numbered in stage order. Files of the same
-    name in a stage get (2), (3) ... Raises 404 if there is nothing to pack, or if a file is missing on the server."""
+    name in a stage get (2), (3) ... records: payment records for the settlement stage. The second value can also be the
+    content itself (bytes). Raises 404 if there is nothing to pack, or if a file is missing on the server."""
     rows = db.q("SELECT * FROM project_files WHERE project_id=? ORDER BY id", (pid,))
-    if not rows:
+    settle = settlement_stage() if records else None
+    if not rows and not settle:
         raise HTTPException(404, "该项目还没有归档文件 / This project has no archived files")
     out, used = [], set()
     for i, s in enumerate(stages(), 1):
@@ -191,6 +221,8 @@ def zip_entries(pid):
                 name = f"{stem} ({n}){ext}"
             used.add(f"{folder}/{name}".lower())
             out.append((f"{folder}/{name}", path, f["uploaded_at"]))
+        if s["id"] == settle:
+            out += _payment_entries(folder, records)
     return out
 
 
@@ -223,6 +255,10 @@ def zip_stream(entries):
                 when = datetime.now().timetuple()[:6]
             info = zipfile.ZipInfo(name, when)
             info.external_attr = 0o644 << 16
+            if isinstance(path, bytes):
+                z.writestr(info, path)
+                yield pipe.take()
+                continue
             with open(path, "rb") as src, z.open(info, "w", force_zip64=path.stat().st_size > 0x7000_0000) as dst:
                 while chunk := src.read(CHUNK):
                     dst.write(chunk)

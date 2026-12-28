@@ -153,3 +153,17 @@ def build(rows, user, lang, projects, with_payments):
     wb.save(buf)
     buf.seek(0)
     return buf, L("合同台账", "contracts") + f"_{datetime.now():%Y%m%d_%H%M}.xlsx"
+
+
+def payment_list(records):
+    """The payment records of a project as an Excel file (bytes), for the project archive."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    _sheet(wb, "付款记录", [("序号", 6, "i"), ("合同号", 17, ""), ("合同名称", 34, ""), ("期次", 6, "i"), ("付款条件", 36, ""), ("币种", 8, "c"),
+           ("计划金额", 15, "n"), ("实付金额", 15, "n"), ("付款日期", 12, "d"), ("付款状态", 11, "c"), ("登记人", 11, "c"), ("备注", 26, ""), ("附件", 44, "")],
+           [[n, r["contract_no"], r["title_zh"] or r["title"] or r["contract_file"], r["seq"], r["trigger_zh"] or r["trigger_en"], r["currency"],
+             r["amount"], r["paid_amount"], _day(r["paid_date"]), payments.STATE_TEXT[r["state"]].split(" ", 1)[0], r["recorded_by"], r["note"],
+             "\n".join(f["file_name"] for f in r["files"])] for n, r in enumerate(records, 1)], "D2")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
