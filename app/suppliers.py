@@ -84,6 +84,30 @@ def _score(a, b):
     return SequenceMatcher(None, a, b, autojunk=False).ratio()
 
 
+def _common(rows):
+    """Words that many suppliers share ("shanghai", "information", "technology"): they say nothing about which one it is."""
+    n = {}
+    for r in rows:
+        for w in set(re.split(r"[\W_]+", unicodedata.normalize("NFKC", r["name"]).lower())):
+            if len(w) >= 4 and w not in _FORMS:
+                n[w] = n.get(w, 0) + 1
+    return sorted((_shape(w) for w, c in n.items() if c >= 4), key=len, reverse=True)
+
+
+def _own_part_found(text, row, common):
+    """The part of the supplier's name that sets it apart is in the party name, a misread character or two allowed."""
+    from difflib import SequenceMatcher
+    body = _shape(key(clean_party(text)))
+    for n in _names(row):
+        own = _shape(key(n))
+        for w in common:
+            own = own.replace(w, "")
+        k = len(own)
+        if k >= 3 and any(SequenceMatcher(None, own, body[i:i + k], autojunk=False).ratio() >= 0.75 for i in range(max(1, len(body) - k + 1))):
+            return True
+    return False
+
+
 def rank(text, rows):
     """[(similarity, supplier id)] for the active suppliers, best first."""
     head, tail = _split_tail(clean_party(text))
@@ -119,7 +143,10 @@ def identify(text, rows=None, index=None, pages=""):
     if sid:
         return "exact", sid
     top = rank(text, rows) if text else []
-    if top and top[0][0] >= CLOSE and (len(top) == 1 or top[0][0] - top[1][0] >= 0.04):
+    common = _common(rows) if top and top[0][0] >= CLOSE else []
+    by_id = {r["id"]: r for r in rows}
+    top = [x for x in top[:10] if x[0] >= CLOSE and _own_part_found(text, by_id[x[1]], common)]
+    if top and (len(top) == 1 or top[0][0] - top[1][0] >= 0.04):
         return "close", top[0][1]
     if pages:
         body = _shape(key(pages))
