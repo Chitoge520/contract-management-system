@@ -23,7 +23,7 @@ const RELATIONS = ['renewal', 'supplement'];
 const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
-const ACTIONS = ['modules', 'relation', 'supplier', 'supplier_add', 'supplier_update', 'supplier_delete', 'supplier_import', 'project', 'project_create', 'project_update', 'project_delete', 'project_stages', 'project_file_add', 'project_file_delete', 'project_file_download', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_modules', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
+const ACTIONS = ['modules', 'relation', 'supplier', 'supplier_add', 'supplier_update', 'supplier_delete', 'supplier_import', 'project_archive_download', 'project', 'project_create', 'project_update', 'project_delete', 'project_stages', 'project_file_add', 'project_file_delete', 'project_file_download', 'payment_add', 'payment_update', 'payment_delete', 'payment_file_add', 'payment_file_delete', 'register', 'user_approve', 'user_reject', 'ai_question', 'upload', 'departments', 'dept_create', 'dept_update', 'dept_modules', 'dept_delete', 'role_create', 'role_update', 'role_delete', 'extracted', 'extract_failed', 'edit', 'confirm', 'unconfirm', 'reextract', 'reread', 'delete',
   'lifecycle_status', 'notes', 'login', 'logout', 'download', 'login_failed', 'setup', 'user_create', 'user_update', 'password_change', 'settings', 'export', 'backup'];
 // permission check: 'admin' = administrators; otherwise a permission key such as 'contract.upload'
 const can = p => !!store.user && (p === 'admin' ? store.user.role === 'admin' : (store.user.permissions || []).includes(p));
@@ -208,6 +208,7 @@ const AuditDetail = {
       if (r.action === 'modules') return (d.off || []).length ? t('modulesNowOff', { m: d.off.map(k => t('mod_' + k)).join('、') }) : t('modulesAllOn');
       if (r.action === 'project') return (d.old || t('noProject')) + ' → ' + (d.new || t('noProject'));
       if (r.action === 'project_create') return d.name + (d.code ? ' · ' + d.code : '') + ((d.departments || []).length ? ' · ' + d.departments.join('、') : '') + (d.budget ? ' · ' + t('budget') + ' ' + fmt(d.budget, d.currency) : '');
+      if (r.action === 'project_archive_download') return d.project + ' · ' + t('nFiles', { n: d.files });
       if (r.action === 'relation') return d.relation ? t('k_' + d.relation) + ' → ' + d.to : t('relNone') + (d.old ? '（' + d.old + '）' : '');
       if (r.action === 'supplier') return (d.old || t('noSupplier')) + ' → ' + (d.new || t('noSupplier'));
       if (r.action === 'supplier_add' || r.action === 'supplier_delete') return d.name;
@@ -1540,7 +1541,8 @@ const ProjectArchiveView = {
         <div v-if="p && p.start_month" class="small">{{ t('projectPeriod') }}：<span class="num">{{ projectPeriod(p) }}</span></div>
         <ProjectLinks v-if="p" :p="p" />
         <ProjectDepts v-if="p && depts.length" :p="p" /></div>
-      <div class="actions"><el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
+      <div class="actions"><el-button v-if="p && files.length" tag="a" :href="'/api/projects/' + p.id + '/archive.zip'"><el-icon><Download /></el-icon>{{ t('arcDownloadAll', { n: files.length, s: fileSize(files.reduce((x, f) => x + (f.size || 0), 0)) }) }}</el-button>
+        <el-button v-if="p" @click="go('list', null, { project: p.id })">{{ t('projectContracts') }}</el-button></div>
     </div>
     <div v-if="p && p.budget" class="card budget-card"><h2>{{ p.spent ? t('budgetExec') : t('budget') }}</h2><BudgetBar :p="p" /></div>
     <h2 class="sec">{{ t('stageArchive') }}</h2>

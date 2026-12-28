@@ -81,7 +81,7 @@ window.I18N = {
     f_warranty: '质保', f_penalties: '违约金', f_key_clauses: '关键条款', f_type_specific: '类型专属', f_attachments: '附件',
     f_summary_zh: '中文摘要', f_summary_en: '英文摘要', f_scope_zh: '中文范围', f_scope_en: '英文范围', f_contract_type: '合同类型', f_risk_notes_zh: '注意事项',
 
-    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', serviceDays: '服务天数', totalDays: '共 {n} 天', nDays: '{n} 天', endMoved: '补充协议将结束日期调整为 {d}',
+    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', arcDownloadAll: '下载全部（{n} 个，{s}）', nFiles: '{n} 个文件', a_project_archive_download: '下载项目全部归档文件', serviceDays: '服务天数', totalDays: '共 {n} 天', nDays: '{n} 天', endMoved: '补充协议将结束日期调整为 {d}',
     k_supplement: '补充协议', relation: '关联方式', relNone: '无关联', rel_renewal: '续签自', rel_supplement: '主合同', changeRelation: '调整关联', pickContract: '请选择合同',
     contractOfOtherDept: '其他部门的合同', familyTitle: '关联合同', familyHidden: '另有 {n} 份关联合同属于其他部门', thisContract: '当前合同', vsPrevious: '较上一份',
     projectParent: '延续自', projectNext: '后续项目', pj_parent: '延续自',
@@ -228,7 +228,7 @@ window.I18N = {
     f_warranty: 'Warranty', f_penalties: 'Penalties', f_key_clauses: 'Key clauses', f_type_specific: 'Type-specific', f_attachments: 'Annexes',
     f_summary_zh: 'Chinese summary', f_summary_en: 'English summary', f_scope_zh: 'Chinese scope', f_scope_en: 'English scope', f_contract_type: 'Type', f_risk_notes_zh: 'Points to check',
 
-    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', serviceDays: 'Service days', totalDays: '{n} days', nDays: '{n} days', endMoved: 'End date changed to {d} by a supplementary agreement',
+    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', arcDownloadAll: 'Download all ({n}, {s})', nFiles: '{n} files', a_project_archive_download: 'Downloaded all project files', serviceDays: 'Service days', totalDays: '{n} days', nDays: '{n} days', endMoved: 'End date changed to {d} by a supplementary agreement',
     k_supplement: 'Supplement', relation: 'Link', relNone: 'Not linked', rel_renewal: 'Renews', rel_supplement: 'Main contract', changeRelation: 'Change link', pickContract: 'Choose a contract',
     contractOfOtherDept: 'Contract of another department', familyTitle: 'Linked contracts', familyHidden: '{n} more linked contracts belong to other departments', thisContract: 'This contract', vsPrevious: 'vs previous',
     projectParent: 'Continues', projectNext: 'Continued by', pj_parent: 'continues',

@@ -2,8 +2,10 @@
 
 The stages are one list for all projects, maintained by administrators. These files are plain archive copies:
 they are not read by the AI and do not touch contracts, which keep their own upload and review."""
+import re
 import secrets
 import shutil
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -144,3 +146,76 @@ def delete_file(fid):
 
 def media_type(stored_name):
     return TYPES.get(Path(stored_name).suffix.lower())
+
+
+# ------------------------------------------------------------ all files of a project as one ZIP
+def safe_name(name, limit=150):
+    """Name that Windows accepts as a file or folder, extension kept."""
+    s = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", str(name or "")).strip().rstrip(". ") or "_"
+    if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s, re.I):
+        s = "_" + s
+    if len(s) > limit:
+        ext = Path(s).suffix[:10]
+        s = s[:limit - len(ext)].rstrip(". ") + ext
+    return s
+
+
+def zip_entries(pid):
+    """[(path in the ZIP, path on disk, uploaded_at)]: one folder per stage, numbered in stage order. Files of the same
+    name in a stage get (2), (3) ... Raises 404 if there is nothing to pack, or if a file is missing on the server."""
+    rows = db.q("SELECT * FROM project_files WHERE project_id=? ORDER BY id", (pid,))
+    if not rows:
+        raise HTTPException(404, "该项目还没有归档文件 / This project has no archived files")
+    out, used = [], set()
+    for i, s in enumerate(stages(), 1):
+        folder = f"{i:02d}_{safe_name(s['name'], 40)}"
+        for f in (r for r in rows if r["stage_id"] == s["id"]):
+            path = file_dir() / f["stored_name"]
+            if not path.exists():
+                raise HTTPException(500, f"服务器上缺少文件「{f['file_name']}」，请联系管理员 / File missing on the server: {f['file_name']}")
+            base = safe_name(f["file_name"])
+            stem, ext = Path(base).stem, Path(base).suffix
+            name, n = base, 1
+            while f"{folder}/{name}".lower() in used:
+                n += 1
+                name = f"{stem} ({n}){ext}"
+            used.add(f"{folder}/{name}".lower())
+            out.append((f"{folder}/{name}", path, f["uploaded_at"]))
+    return out
+
+
+class _Pipe:
+    """Write-only target for zipfile that hands the bytes on instead of keeping them."""
+    def __init__(self):
+        self.parts = []
+
+    def write(self, data):
+        self.parts.append(bytes(data))
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def take(self):
+        data, self.parts = b"".join(self.parts), []
+        return data
+
+
+def zip_stream(entries):
+    """The ZIP in pieces, made while it is sent: no copy on disk and only one piece in memory, whatever the size.
+    Stored without compression, because PDF, Office and image files are compressed already."""
+    pipe = _Pipe()
+    with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED) as z:
+        for name, path, at in entries:
+            try:
+                when = datetime.fromisoformat(at).timetuple()[:6]
+            except (TypeError, ValueError):
+                when = datetime.now().timetuple()[:6]
+            info = zipfile.ZipInfo(name, when)
+            info.external_attr = 0o644 << 16
+            with open(path, "rb") as src, z.open(info, "w", force_zip64=path.stat().st_size > 0x7000_0000) as dst:
+                while chunk := src.read(CHUNK):
+                    dst.write(chunk)
+                    yield pipe.take()
+            yield pipe.take()
+    yield pipe.take()

@@ -12,6 +12,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import List
+from urllib.parse import quote
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -1338,6 +1339,18 @@ def project_archive(pid: int, user=Depends(projects_user)):
     spent = _project_spent(user)
     p = dict(p, spent=None if spent is None else spent.get(pid, []))
     return {"project": p, "stages": [dict(s, files=count.get(s["id"], 0)) for s in archive.stages()], "files": files}
+
+
+@app.get("/api/projects/{pid}/archive.zip")
+def download_project_archive(pid: int, user=Depends(projects_user)):
+    """All archived files of a project in one ZIP, one folder per stage."""
+    p = _project(pid, user)
+    entries = archive.zip_entries(pid)
+    auth.log(user, "project_archive_download", detail={"project": p["name"], "files": len(entries)})
+    name = f"{archive.safe_name(p['name'], 80)}_归档_{payments.today().replace('-', '')}.zip"
+    return StreamingResponse(archive.zip_stream(entries), media_type="application/zip",
+                             headers={"Content-Disposition": f"attachment; filename=\"project_{pid}.zip\"; filename*=UTF-8''{quote(name)}",
+                                      "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/projects/{pid}/stages/{sid}/files")
