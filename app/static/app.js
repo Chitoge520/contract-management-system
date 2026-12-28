@@ -167,7 +167,7 @@ function signingOf(r) {
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf, projectOpts }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -256,18 +256,61 @@ const AuditDetail = {
   </div>`,
 };
 
+// Drop-down for lists that keep growing: search and pages. options: [{ value, label, sub }].
+// remote: the parent does the searching (@search) and replaces the options.
+const PICK_SIZE = 8;
+const PickSelect = {
+  mixins: [mixin], emits: ['update:modelValue', 'search'], inheritAttrs: false,
+  props: { modelValue: [String, Number, Array], options: Array, multiple: Boolean, remote: Boolean, allowCreate: Boolean, placeholder: String, emptyValue: { default: null } },
+  setup(props, { emit }) {
+    const q = ref(''); const page = ref(1); const known = new Map();   // labels of selected entries that a remote search no longer returns
+    const isSel = v => props.multiple ? (props.modelValue || []).includes(v) : props.modelValue === v;
+    const hits = computed(() => {
+      const words = props.remote ? [] : q.value.toLowerCase().split(/\s+/).filter(Boolean);
+      return (props.options || []).filter(o => { const s = (o.label + ' ' + (o.sub || '')).toLowerCase(); return words.every(w => s.includes(w)); });
+    });
+    const pages = computed(() => Math.max(1, Math.ceil(hits.value.length / PICK_SIZE)));
+    const shown = computed(() => hits.value.slice((page.value - 1) * PICK_SIZE, page.value * PICK_SIZE));
+    // selected entries of other pages stay in the list, hidden, so that the box can show their names
+    const hidden = computed(() => {
+      (props.options || []).forEach(o => known.set(o.value, o));
+      const sel = props.multiple ? props.modelValue || [] : [props.modelValue];
+      return sel.filter(v => known.has(v) && !shown.value.some(o => o.value === v)).map(v => known.get(v));
+    });
+    function onFilter(v) {
+      q.value = (v || '').trim(); page.value = 1;
+      if (props.remote) emit('search', q.value);
+      else if (!q.value && !props.multiple) { const i = hits.value.findIndex(o => isSel(o.value)); if (i > 0) page.value = Math.floor(i / PICK_SIZE) + 1; }
+    }
+    watch(pages, n => { if (page.value > n) page.value = n; });
+    function turn(n) { page.value = Math.min(pages.value, Math.max(1, page.value + n)); }
+    function update(v) { emit('update:modelValue', props.multiple ? v : v === undefined || v === null || v === '' ? props.emptyValue : v); }
+    return { q, page, hits, pages, shown, hidden, onFilter, turn, update };
+  },
+  template: `<el-select v-bind="$attrs" :model-value="modelValue === '' ? null : modelValue" @update:model-value="update" :multiple="multiple" filterable clearable :filter-method="onFilter"
+      :allow-create="allowCreate" :default-first-option="allowCreate" :placeholder="placeholder" :no-data-text="t('noOptions')" :no-match-text="t('noOptions')" popper-class="pick-pop">
+    <el-option v-for="o in shown" :key="o.value" :value="o.value" :label="o.label"><div class="pick-name" :title="o.label">{{ o.label }}</div><div v-if="o.sub" class="muted small pick-sub">{{ o.sub }}</div></el-option>
+    <el-option v-for="o in hidden" :key="o.value" :value="o.value" :label="o.label" disabled class="pick-hidden" />
+    <template v-if="pages > 1 || (!hits.length && hidden.length && !allowCreate)" #footer><div class="pick-foot" @mousedown.prevent>
+      <span class="muted small">{{ hits.length ? t('nOptions', { n: hits.length }) : t('noOptions') }}</span>
+      <span v-if="pages > 1" class="pick-turn"><button type="button" :disabled="page === 1" :aria-label="t('prevPage')" :title="t('prevPage')" @click="turn(-1)"><el-icon><ArrowLeft /></el-icon></button>
+        <span class="num small">{{ page }} / {{ pages }}</span>
+        <button type="button" :disabled="page === pages" :aria-label="t('nextPage')" :title="t('nextPage')" @click="turn(1)"><el-icon><ArrowRight /></el-icon></button></span></div></template></el-select>`,
+};
+function projectOpts(list, none) {   // none: entry for contracts without a project, for filters
+  return (none ? [{ value: 'none', label: t('noProject') }] : []).concat((list || []).map(p => ({ value: none ? String(p.id) : p.id, label: p.name, sub: p.code || '' })));
+}
+
 // contract picker: options come from /api/contracts/options
 const ContractPick = {
-  mixins: [mixin], props: { modelValue: Number, options: Array, exclude: Number }, emits: ['update:modelValue'],
+  mixins: [mixin], components: { PickSelect }, props: { modelValue: Number, options: Array, exclude: Number }, emits: ['update:modelValue'],
   setup(props) {
-    const list = computed(() => (props.options || []).filter(o => o.id !== props.exclude).map(o => ({ id: o.id,
-      name: (store.lang === 'zh' ? (o.title_zh || o.title) : (o.title || o.title_zh)) || o.file_name,
+    const list = computed(() => (props.options || []).filter(o => o.id !== props.exclude).map(o => ({ value: o.id,
+      label: (store.lang === 'zh' ? (o.title_zh || o.title) : (o.title || o.title_zh)) || o.file_name,
       sub: [o.contract_no, o.party_b, o.signing_date].filter(Boolean).join(' · ') })));
     return { list };
   },
-  template: `<el-select :model-value="modelValue || null" @update:model-value="v => $emit('update:modelValue', v || null)" filterable clearable
-      :placeholder="t('pickContract')" :no-data-text="t('expNone')" popper-class="pick-pop" style="width:100%">
-    <el-option v-for="o in list" :key="o.id" :value="o.id" :label="o.name + (o.sub ? ' · ' + o.sub : '')"><div class="pick-name">{{ o.name }}</div><div class="muted small pick-sub">{{ o.sub }}</div></el-option></el-select>`,
+  template: `<PickSelect :model-value="modelValue" @update:model-value="v => $emit('update:modelValue', v)" :options="list" :placeholder="t('pickContract')" style="width:100%" />`,
 };
 
 // ---------- inputs with restrictions ----------
@@ -543,7 +586,7 @@ const SearchResults = {
 
 // ---------- list view ----------
 const ListView = {
-  mixins: [mixin], components: { SearchResults, ContractPick },
+  mixins: [mixin], components: { SearchResults, ContractPick, PickSelect },
   setup() {
     const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 });
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
@@ -659,8 +702,7 @@ const ListView = {
         <el-option v-for="x in PAY_MODES" :key="x" :value="x" :label="t('pm_' + x)" /></el-select>
       <el-select v-model="f.open_ended" :placeholder="t('openEnded')" clearable style="width:120px">
         <el-option value="1" :label="t('openYes')" /><el-option value="0" :label="t('openNo')" /></el-select>
-      <el-select v-model="f.party" :placeholder="t('party')" clearable filterable style="width:220px">
-        <el-option v-for="x in stats.parties" :key="x" :value="x" :label="x" /></el-select>
+      <PickSelect v-model="f.party" empty-value="" :options="stats.parties.map(x => ({ value: x, label: x }))" :placeholder="t('party')" style="width:220px" />
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px">
         <el-option v-for="x in stats.years" :key="x" :value="x" :label="x" /></el-select>
       <el-select v-model="f.status" :placeholder="t('status')" clearable style="width:130px">
@@ -670,9 +712,7 @@ const ListView = {
         <el-option v-for="d in depts" :key="d.id" :value="String(d.id)" :label="d.name" /></el-select>
       <el-select v-model="f.lifecycle" :placeholder="t('lifecycle')" clearable style="width:130px">
         <el-option v-for="x in LIFECYCLES" :key="x" :value="x" :label="t('l_' + x)" /></el-select>
-      <el-select v-if="projects.length" v-model="f.project" :placeholder="t('project')" clearable filterable style="width:180px">
-        <el-option value="none" :label="t('noProject')" />
-        <el-option v-for="p in projects" :key="p.id" :value="String(p.id)" :label="p.name" /></el-select>
+      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="projectOpts(projects, true)" :placeholder="t('project')" style="width:200px" />
     </div>
 
     <div v-if="f.supplier" class="mb"><el-tag closable @close="f.supplier = ''">{{ t('supplier') }}：{{ supplierName }}</el-tag></div>
@@ -737,8 +777,7 @@ const ListView = {
 
     <el-dialog v-model="showUpload" :title="t('uploadTitle')" width="560px" @closed="onDialogClosed">
       <el-form label-width="84px" label-position="left" class="link-form" @submit.prevent>
-        <el-form-item v-if="can('module.projects')" :label="t('project')"><el-select v-model="link.project_id" filterable clearable :placeholder="t('noProject')" style="width:100%">
-          <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name + (p.code ? ' · ' + p.code : '')" /></el-select></el-form-item>
+        <el-form-item v-if="can('module.projects')" :label="t('project')"><PickSelect v-model="link.project_id" :options="projectOpts(projects)" :placeholder="t('noProject')" style="width:100%" /></el-form-item>
         <el-form-item :label="t('relation')"><el-radio-group v-model="link.relation">
           <el-radio-button value="">{{ t('relNone') }}</el-radio-button><el-radio-button v-for="x in RELATIONS" :key="x" :value="x">{{ t('k_' + x) }}</el-radio-button></el-radio-group></el-form-item>
         <el-form-item v-if="link.relation" :label="t('rel_' + link.relation)" required><ContractPick :model-value="link.parent_id" :options="options" @update:model-value="pickParent" /></el-form-item>
@@ -977,7 +1016,7 @@ const PaymentPanel = {
 
 // payment tracking, one row per contract; expand a row to see and record its payment nodes
 const PaymentsView = {
-  mixins: [mixin], components: { PaymentPanel },
+  mixins: [mixin], components: { PaymentPanel, PickSelect },
   setup() {
     const f = reactive({ status: store.route.query.status || 'pending', q: '', year: '', project: store.route.query.project || '' });
     const rows = ref([]); const total = ref(0); const page = ref(1); const pageSize = ref(20); const today = ref(todayStr());
@@ -1028,9 +1067,7 @@ const PaymentsView = {
       </el-radio-group>
       <el-input v-model="f.q" :placeholder="t('paySearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px"><el-option v-for="y in years" :key="y" :value="y" :label="y" /></el-select>
-      <el-select v-if="projects.length" v-model="f.project" :placeholder="t('project')" clearable filterable style="width:180px">
-        <el-option value="none" :label="t('noProject')" />
-        <el-option v-for="p in projects" :key="p.id" :value="String(p.id)" :label="p.name" /></el-select>
+      <PickSelect v-if="projects.length" v-model="f.project" empty-value="" :options="projectOpts(projects, true)" :placeholder="t('project')" style="width:200px" />
     </div>
     <div class="panel" v-loading="loading">
       <el-table v-if="rows.length" ref="table" :data="rows" row-key="contract_id" style="width:100%" class="pay-contracts"
@@ -1150,7 +1187,7 @@ const ProjectLinks = {
     <span v-if="(p.children || []).length">{{ t('projectNext') }}：<template v-for="(x, i) in p.children" :key="x.id"><template v-if="i">、</template><a :href="'#/p/' + x.id" @click.stop>{{ x.name }}</a></template></span></div>`,
 };
 const ProjectsView = {
-  mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts, ProjectLinks, MonthRange },
+  mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts, ProjectLinks, MonthRange, PickSelect },
   setup() {
     const rows = ref([]); const without = ref(0); const loading = ref(true); const q = ref('');
     const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [], start_month: '', end_month: '', parent_id: null, parent_hidden: false, is_it: null });
@@ -1268,8 +1305,7 @@ const ProjectsView = {
         <el-form-item :label="t('projectCode')"><el-input v-model="form.code" maxlength="50" :placeholder="t('optional')" /></el-form-item>
         <el-form-item :label="t('isIt')" required><el-radio-group v-model="form.is_it"><el-radio :value="true">{{ t('isYes') }}</el-radio><el-radio :value="false">{{ t('isNo') }}</el-radio></el-radio-group></el-form-item>
         <el-form-item :label="t('projectParent')"><span v-if="form.parent_hidden" class="muted">{{ t('projectOfOtherDept') }}</span>
-          <el-select v-else v-model="form.parent_id" filterable clearable :placeholder="t('optional')" style="width:100%">
-            <el-option v-for="p in rows.filter(x => x.id !== form.id)" :key="p.id" :value="p.id" :label="p.name + (p.code ? ' · ' + p.code : '')" /></el-select></el-form-item>
+          <PickSelect v-else v-model="form.parent_id" :options="projectOpts(rows.filter(x => x.id !== form.id))" :placeholder="t('optional')" style="width:100%" /></el-form-item>
         <el-form-item :label="t('projectPeriod')"><MonthRange :from="form.start_month" :to="form.end_month" @change="(a, b) => { form.start_month = a; form.end_month = b; }" /></el-form-item>
         <el-form-item v-if="depts.length" :label="t('department')"><el-select v-model="form.department_ids" multiple :placeholder="t('companyWide')" style="width:100%">
           <el-option v-for="d in depts" :key="d.id" :value="d.id" :label="d.name" /></el-select>
@@ -1714,7 +1750,7 @@ const PdfViewer = {
 
 // ---------- detail view ----------
 const DetailView = {
-  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput, HL, PdfViewer, ContractPick },
+  mixins: [mixin], components: { PageRef, DataTable, AuditDetail, PaymentPanel, FieldInput, HL, PdfViewer, ContractPick, PickSelect },
   props: ['id'],
   setup(props) {
     const query = store.route.query || {};
@@ -2236,10 +2272,7 @@ const DetailView = {
       </div>
     </div>
     <el-dialog v-model="projDlg" :title="t('changeProject')" width="460px">
-      <el-select v-model="projSel" filterable clearable :allow-create="can('project.manage')" default-first-option style="width:100%"
-        :placeholder="t('noProject')">
-        <el-option v-for="p in allProjects" :key="p.id" :value="p.id" :label="p.name + (p.code ? ' · ' + p.code : '')" />
-      </el-select>
+      <PickSelect v-model="projSel" :options="projectOpts(allProjects)" :allow-create="can('project.manage')" :placeholder="t('noProject')" style="width:100%" />
       <p class="note mt-s">{{ can('project.manage') ? t('projectPickHelpCreate') : t('projectPickHelp') }}</p>
       <template #footer><el-button @click="projDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="projSaving" @click="saveProject">{{ t('save') }}</el-button></template>
     </el-dialog>
@@ -2252,8 +2285,7 @@ const DetailView = {
       <template #footer><el-button @click="relDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" :loading="relBusy" @click="saveRelation">{{ t('save') }}</el-button></template>
     </el-dialog>
     <el-dialog v-model="supDlg" :title="t('changeSupplier')" width="460px">
-      <el-select v-model="supSel" filterable clearable :placeholder="t('noSupplier')" style="width:100%">
-        <el-option v-for="s in allSuppliers.filter(x => x.active || x.id === supSel)" :key="s.id" :value="s.id" :label="s.name" /></el-select>
+      <PickSelect v-model="supSel" :options="allSuppliers.filter(x => x.active || x.id === supSel).map(s => ({ value: s.id, label: s.name }))" :placeholder="t('noSupplier')" style="width:100%" />
       <template #footer><el-button @click="supDlg = false">{{ t('cancel') }}</el-button><el-button type="primary" @click="saveSupplier">{{ t('save') }}</el-button></template>
     </el-dialog>
     <el-dialog v-model="deptDlg" :title="t('changeDept')" width="460px">
@@ -2747,7 +2779,7 @@ function dayGroup(ts) {
 }
 
 const AIView = {
-  mixins: [mixin], components: { MdView },
+  mixins: [mixin], components: { MdView, PickSelect },
   props: ['id'],
   setup(props) {
     const convs = ref([]); const search = ref(''); const conv = ref(null); const messages = ref([]);
@@ -2773,8 +2805,10 @@ const AIView = {
       return ['g_today', 'g_yesterday', 'g_week', 'g_month', 'g_older'].filter(g => out[g]).map(g => ({ key: g, items: out[g] }));
     });
     function scrollDown() { nextTick(() => { const el = scroller.value; if (el) el.scrollTop = el.scrollHeight; }); }
+    let scopeSeq = 0;
     async function searchContracts(q) {
-      try { scopeOptions.value = (await api('/api/contracts?q=' + encodeURIComponent(q || ''))).slice(0, 30); } catch (e) {}
+      const my = ++scopeSeq;   // a slow earlier answer must not replace a later one
+      try { const r = await api('/api/contracts?q=' + encodeURIComponent(q || '')); if (my === scopeSeq) scopeOptions.value = r; } catch (e) {}
     }
     function newChat() { go('ai'); conv.value = null; messages.value = []; scopePick.value = []; input.value = ''; sideOpen.value = false; }
     const sideOpen = ref(false);  // narrow screens: the conversation list slides in over the chat
@@ -2899,10 +2933,8 @@ const AIView = {
           <h2>{{ t('aiWelcome') }}</h2>
           <p class="note">{{ t('aiWelcomeText') }}</p>
           <div v-if="!conv" class="scope-pick">
-            <el-select v-model="scopePick" multiple filterable remote :remote-method="searchContracts" @focus="searchContracts('')"
-              :placeholder="t('scopePickPh')" style="width:100%">
-              <el-option v-for="c in scopeOptions" :key="c.id" :value="c.id" :label="(c.contract_no ? c.contract_no + ' · ' : '') + (c.title_zh || c.title || c.file_name)" />
-            </el-select>
+            <PickSelect v-model="scopePick" multiple remote @search="searchContracts" :options="scopeOptions.map(c => ({ value: c.id, label: (c.contract_no ? c.contract_no + ' · ' : '') + (c.title_zh || c.title || c.file_name) }))"
+              :placeholder="t('scopePickPh')" style="width:100%" />
           </div>
           <div class="examples">
             <button v-for="(e, i) in examples" :key="i" type="button" class="example" @click="send(e)">{{ e }}</button>

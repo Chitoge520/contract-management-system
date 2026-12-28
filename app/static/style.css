@@ -502,8 +502,16 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .pdfv-error { position: absolute; inset: 0; background: #fff; }
 
 /* links between contracts, suppliers */
-.pick-pop .el-select-dropdown__item { height: auto; line-height: 1.4; padding-top: 6px; padding-bottom: 6px; max-width: min(560px, 90vw); }
-.pick-name, .pick-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-pop .el-select-dropdown__item { height: auto; line-height: 1.4; padding-top: 6px; padding-bottom: 6px; }
+.pick-name, .pick-sub { max-width: min(520px, 78vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-pop .el-select-dropdown__wrap { max-height: 440px; }
+.pick-pop .pick-hidden { display: none; }
+.pick-pop .el-select-dropdown__footer { padding: 6px 10px 6px 20px; }
+.pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; white-space: nowrap; }
+.pick-turn { display: inline-flex; align-items: center; gap: 6px; }
+.pick-turn button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #DCDFE6; border-radius: 4px; background: #fff; color: var(--el-color-primary); cursor: pointer; }
+.pick-turn button:hover:not(:disabled) { border-color: var(--el-color-primary); }
+.pick-turn button:disabled { color: #C0C4CC; cursor: default; }
 .link-form { margin-bottom: 6px; }
 .up-off { opacity: .5; }
 .fam { list-style: none; margin: 0; padding: 0; }
