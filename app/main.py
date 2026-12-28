@@ -1727,24 +1727,12 @@ def payment_tracking(status: str = "", q: str = "", year: str = "", project: str
 
 
 # ================= export / backup =================
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def _xlsx_safe(v):
-    """Text from contracts must never become an Excel formula: prefix risky strings with a quote."""
-    if isinstance(v, str) and v.startswith(_FORMULA_START):
-        return "'" + v
-    return v
-
-
 @app.get("/api/export.xlsx")
 def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", status: str = "", lifecycle: str = "",
-                year: str = "", dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "", open_ended: str = "", user=Depends(require("contract.export"))):
+                year: str = "", dept: str = "", project: str = "", signing: str = "", supplier: str = "", pay_mode: str = "", open_ended: str = "", lang: str = "zh", user=Depends(require("contract.export"))):
     """Export the given ids, or else every contract matching the list filters (all pages, not just the one shown)."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
-    from openpyxl.utils import get_column_letter
-
+    from urllib.parse import quote
+    from . import export
     if ids:
         allowed = set(access.visible_ids(user))
         id_list = [int(x) for x in ids.split(",") if x.strip().isdigit() and int(x) in allowed]
@@ -1753,79 +1741,12 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     else:
         where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing, supplier, pay_mode, open_ended)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
-    listed = {x["id"]: x["name"] for x in db.q("SELECT id, name FROM suppliers")}
-    names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} if _has(user, "module.projects") else {}
+    names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} \
+        if _has(user, "module.projects") else None
     auth.log(user, "export", detail={"contracts": len(rows)})
-    wb = Workbook()
-    head_font = Font(bold=True, color="FFFFFF")
-    head_fill = PatternFill("solid", fgColor="1F3A5F")
-
-    def sheet(ws, headers, data, widths):
-        ws.append(headers)
-        for c in ws[1]:
-            c.font, c.fill = head_font, head_fill
-            c.alignment = Alignment(vertical="center", wrap_text=True)
-        for r in data:
-            ws.append([_xlsx_safe(v) for v in r])
-        for i, w in enumerate(widths):
-            ws.column_dimensions[get_column_letter(i + 1)].width = w
-        ws.freeze_panes = "A2"
-
-    ws = wb.active
-    ws.title = "合同 Contracts"
-    data = []
-    for r in rows:
-        d = json.loads(r["data_json"]) if r.get("data_json") else {}
-        data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
-                     "补充协议 Supplement" if r["relation"] == "supplement" else {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]),
-                     None if r["relation"] == "supplement" else r["renewal_no"], r["party_a"], r["party_b"], listed.get(r["supplier_id"]),
-                     {"exact": "一致 Exact", "close": "待核对 To check", "none": "未匹配 Not found", "manual": "人工核对 Checked"}.get(r["supplier_match"]),
-                     r["signing_date"], r["effective_date"], r["start_date"], r["end_date"], relations.service_days(r["start_date"], r["end_date"]),
-                     (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
-                     pricing.MODE_TEXT.get(r["payment_mode"]), {1: "是 Yes", 0: "否 No"}.get(r["open_ended"]), r["period_amount"], r["period_count"], r["price_cap"],
-                     (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
-                     r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
-                     d.get("summary_zh"), r["file_name"]])
-    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "名单供应商 Supplier", "供应商匹配 Match", "签署日期 Signed",
-               "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "服务天数 Service days", "期限 Term", "币种 Currency", "总金额 Total",
-               "付款方式 Payment", "开口合同 Open-ended", "每期金额 Per period", "期数 Periods", "金额上限 Cap",
-               "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
-               "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 30, 14, 12, 12, 12, 12, 10, 30, 8, 14, 14, 10, 14, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
-
-    ws2 = wb.create_sheet("明细 Line items")
-    data = []
-    for r in rows:
-        for it in db.q("SELECT * FROM line_items WHERE contract_id=? ORDER BY seq", (r["id"],)):
-            data.append([r["id"], r["contract_no"], r["party_b"], it["seq"], it["category"], it["name"], it["name_zh"],
-                         it["description"], it["quantity"], it["unit"], it["unit_price"], it["amount"], it["currency"],
-                         it["page"]])
-    sheet(ws2, ["合同ID", "合同号 No.", "乙方 Party B", "序号", "类别 Category", "名称 Item", "中文名称", "描述 Description",
-                "数量 Qty", "单位 Unit", "单价 Unit price", "金额 Amount", "币种", "页码 Page"],
-          data, [8, 18, 28, 6, 22, 30, 22, 50, 8, 8, 12, 14, 8, 8])
-
-    ws3 = wb.create_sheet("付款 Payments") if _has(user, "module.payments") else None  # only with the payments module
-    data = []
-    for r in (rows if ws3 is not None else []):
-        for p in payments.export_rows(r["id"]):
-            data.append([r["id"], r["contract_no"], r["party_b"]] + p)
-    if ws3 is not None:
-        sheet(ws3, ["合同ID", "合同号 No.", "乙方 Party B", "期次", "付款条件 Trigger", "中文", "比例 %", "计划金额 Planned",
-                  "币种", "付款期限 Due rule", "计划日期 Due date", "状态 Status", "实付金额 Paid", "付款日期 Paid on",
-                  "备注 Note", "登记人 Recorded by", "凭证数 Proofs", "页码"], data,
-            [8, 18, 28, 6, 40, 30, 8, 14, 8, 36, 12, 14, 14, 12, 30, 12, 8, 6])
-
-    for w in [x for x in (ws, ws2, ws3) if x is not None]:
-        for row in w.iter_rows(min_row=2):
-            for c in row:
-                if isinstance(c.value, float):
-                    c.number_format = "#,##0.00"
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    name = f"contracts_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    buf, name = export.build(rows, user, lang, names, _has(user, "module.payments"))
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f"attachment; filename={name}"})
+                             headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
 
 
 @app.get("/api/backup")

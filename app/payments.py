@@ -296,10 +296,3 @@ def media_type(stored_name):
 STATE_TEXT = {"paid": "已付款 Paid", "incomplete": "待补全 Incomplete", "overdue": "已逾期 Overdue", "pending": "未付款 Pending"}
 
 
-def export_rows(cid):
-    """Rows for the Excel export (payments sheet)."""
-    rows = for_contract(cid)
-    return [[p["seq"], p["trigger_en"], p["trigger_zh"], p["percentage"], p["amount"], p["currency"], p["due_rule"],
-             p["due_date"], STATE_TEXT[p["state"]], p["paid_amount"], p["paid_date"],
-             p["note"], p["recorded_by"], len(p["files"]), p["page"]] for p in rows]
-

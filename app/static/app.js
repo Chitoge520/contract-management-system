@@ -683,7 +683,7 @@ const ListView = {
     function onDialogClosed() { uploader.value && uploader.value.clearFiles(); Object.assign(up, { total: 0, done: 0, created: 0 }); }
 
     // every contract that matches the filters, on all pages
-    function exportXlsx() { location.href = '/api/export.xlsx?' + filterParams().toString(); }
+    function exportXlsx() { const p = filterParams(); p.set('lang', store.lang); location.href = '/api/export.xlsx?' + p.toString(); }
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
     return { projects, depts, facets, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
       onDialogClosed, exportXlsx, titleOf, link, options, linkReady, uploadData, openUpload, pickParent, supplierName, RELATIONS, PAY_MODES, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
