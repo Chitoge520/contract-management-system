@@ -167,7 +167,7 @@ function signingOf(r) {
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf, projectOpts, facetOf, facetList, facetProjects }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf, projectOpts, facetOf, facetList, facetProjects, supplierOpen }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -217,6 +217,7 @@ const AuditDetail = {
       if (r.action === 'project_create') return d.name + (d.code ? ' · ' + d.code : '') + ((d.departments || []).length ? ' · ' + d.departments.join('、') : '') + (d.budget ? ' · ' + t('budget') + ' ' + fmt(d.budget, d.currency) : '');
       if (r.action === 'project_archive_download') return d.project + ' · ' + t('nFiles', { n: d.files });
       if (r.action === 'relation') return d.relation ? t('k_' + d.relation) + ' → ' + d.to : t('relNone') + (d.old ? '（' + d.old + '）' : '');
+      if (r.action === 'supplier' && d.old === d.new) return t('supChecked') + (d.new || t('supOutside'));
       if (r.action === 'supplier') return (d.old || t('noSupplier')) + ' → ' + (d.new || t('noSupplier'));
       if (r.action === 'supplier_add' || r.action === 'supplier_delete') return d.name;
       if (r.action === 'supplier_update') return d.name + ': ' + (d.fields || []).map(k => t('sf_' + k)).join('、');
@@ -301,6 +302,8 @@ function projectOpts(list, none) {   // none: entry for contracts without a proj
   return (none ? [{ value: 'none', label: t('noProject') }] : []).concat((list || []).map(p => ({ value: none ? String(p.id) : p.id, label: p.name, sub: p.code || '' })));
 }
 
+// the supplier of this contract still has to be checked by a person
+function supplierOpen(r) { return !WORKING.includes(r.status) && (r.supplier_match === 'close' || r.supplier_match === 'none'); }
 // linked filters: the choices the server still offers (see /api/contracts/facets), and the one that is selected
 function facetOf(list, offered, chosen) { return offered ? list.filter(x => offered.includes(x) || x === chosen) : list; }
 function facetList(offered, chosen) { const l = offered || []; return !chosen || l.includes(chosen) ? l : [chosen].concat(l); }
@@ -748,7 +751,9 @@ const ListView = {
           <template #default="{ row }"><div class="num period">{{ periodOf(row) || '—' }}</div>
             <div v-if="row.service_days" class="small num muted">{{ t('totalDays', { n: row.service_days }) }}</div>
             <div v-if="daysLeftOf(row)" class="small num" :class="row.days_left < 0 ? 'danger' : row.days_left <= 30 ? 'amber' : ''">{{ daysLeftOf(row) }}</div></template></el-table-column>
-        <el-table-column :label="t('partyB')" prop="party_b" :min-width="vw >= 1500 ? 150 : 110" show-overflow-tooltip />
+        <el-table-column :label="t('partyB')" :min-width="vw >= 1500 ? 160 : 130">
+          <template #default="{ row }"><div class="party-cell" :title="row.party_name">{{ row.party_name }}</div>
+            <el-tag v-if="supplierOpen(row)" type="warning" effect="plain" size="small">{{ t(row.supplier_match === 'close' ? 'supToCheck' : 'supNotFound') }}</el-tag></template></el-table-column>
         <el-table-column v-if="depts.length && vw >= 1680" :label="t('department')" min-width="110">
           <template #default="{ row }">
             <template v-if="(row.departments || []).length"><el-tag v-for="d in row.departments" :key="d.id" size="small" effect="plain" class="mr-xs">{{ d.name }}</el-tag></template>
@@ -1815,6 +1820,7 @@ const DetailView = {
       try { allSuppliers.value = await api('/api/suppliers'); } catch (e) { ElMessage.error(e.message); return; }
       supSel.value = c.value.supplier ? c.value.supplier.id : null; supDlg.value = true;
     }
+    async function pickSupplier(id) { supSel.value = id; await saveSupplier(); }
     async function saveSupplier() {
       try { c.value = await api('/api/contracts/' + props.id + '/supplier', { method: 'PUT', json: { supplier_id: supSel.value || null } }); supDlg.value = false; ElMessage.success(t('saved')); }
       catch (e) { ElMessage.error(e.message); }
@@ -1917,6 +1923,9 @@ const DetailView = {
     }
     async function confirmReview() {
       if (editing.value) await save();
+      if (can('module.suppliers') && supplierOpen(c.value)) {
+        try { await ElMessageBox.confirm(t('supConfirmAnyway'), t('confirm'), { type: 'warning', confirmButtonText: t('confirmAnyway'), cancelButtonText: t('cancel') }); } catch (e) { return; }
+      }
       try { c.value = await api('/api/contracts/' + props.id + '/confirm', { method: 'POST' }); ElMessage.success(t('confirmed')); }
       catch (e) { ElMessage.error(e.message); }
     }
@@ -2004,7 +2013,7 @@ const DetailView = {
       startEdit, calcTotal, PAY_MODES, PERIODIC, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
       findWords, shownPages, openPage, go, FIELD_KIND, TYPES, SIGNINGS, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
       projDlg, projSel, allProjects, projSaving, openProject, saveProject,
-      RELATIONS, relDlg, relForm, relOptions, relBusy, openRelation, saveRelation, famTitle, famChange, supDlg, supSel, allSuppliers, openSupplier, saveSupplier };
+      RELATIONS, relDlg, relForm, relOptions, relBusy, openRelation, saveRelation, famTitle, famChange, supDlg, supSel, allSuppliers, openSupplier, saveSupplier, pickSupplier };
   },
   template: `
   <div v-if="c">
@@ -2084,6 +2093,13 @@ const DetailView = {
       :title="t('processingNow') + '：' + t('s_' + c.status) + (c.progress ? ' — ' + c.progress : '')" />
     <el-alert v-if="c.status === 'failed'" type="error" :closable="false" show-icon class="mb" :title="t('failedTitle')" :description="c.error" />
     <el-alert v-if="c.status === 'review' && !editing && (can('contract.review') || can('contract.edit'))" type="warning" :closable="false" show-icon class="mb" :title="t('reviewTip')" />
+    <el-alert v-if="!editing && supplierOpen(c)" type="warning" :closable="false" show-icon class="mb sup-alert">
+      <template #title>{{ c.supplier_match === 'close' && c.supplier ? t('supCloseTip', { a: c.party_b || '—', b: c.supplier.name }) : t(c.supplier_match === 'close' ? 'supToCheck' : 'supNoneTip', { a: c.party_b || '—' }) }}</template>
+      <div v-if="can('module.suppliers') && can('contract.edit')" class="sup-acts">
+        <el-button v-if="c.supplier_match === 'close' && c.supplier" size="small" type="primary" @click="pickSupplier(c.supplier.id)">{{ t('supIsThis') }}</el-button>
+        <el-button v-for="s in c.supplier_candidates || []" :key="s.id" size="small" @click="pickSupplier(s.id)">{{ s.name }}</el-button>
+        <el-button size="small" @click="openSupplier">{{ t('supPickOther') }}</el-button>
+        <el-button size="small" @click="pickSupplier(null)">{{ t('supOutside') }}</el-button></div></el-alert>
     <el-alert v-if="editing && c.status === 'confirmed'" type="warning" :closable="false" show-icon class="mb" :title="t('reReviewTip')" />
 
     <div class="detail" :class="{ nopdf: !showPdf }">

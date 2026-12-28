@@ -701,6 +701,9 @@ def _hits(cid, data, words):
 YEAR_SQL = "substr(coalesce(contracts.signing_date, contracts.effective_date, contracts.start_date, contracts.uploaded_at),1,4)"
 
 
+PARTY_SQL = suppliers.party_sql()
+
+
 def _contract_filter(user, q="", type="", party="", status="", lifecycle="", year="", dept="", project="", signing="", supplier="", pay_mode="", open_ended=""):
     """WHERE clause (and args) for the contract list and the Excel export, limited to what the user may see."""
     cond, args = access.visible_sql(user, "contracts")
@@ -716,14 +719,15 @@ def _contract_filter(user, q="", type="", party="", status="", lifecycle="", yea
         like = f"%{word.lower()}%"
         # search_text: file name, number, titles, parties, notes and extracted content (see db.search_text_for)
         sql += (" AND (coalesce(contracts.search_text,'') LIKE ?"
-                " OR contracts.id IN (SELECT contract_id FROM pages WHERE lower(text) LIKE ?))")
-        args += [like, like]
+                " OR contracts.id IN (SELECT contract_id FROM pages WHERE lower(text) LIKE ?)"
+                f" OR lower({PARTY_SQL}) LIKE ?)")
+        args += [like, like, like]
     if type:
         sql += " AND contract_type=?"
         args.append(type)
     if party:
-        sql += " AND lower(coalesce(party_b,'')||' '||coalesce(party_a,'')) LIKE ?"
-        args.append(f"%{party.lower()}%")
+        sql += f" AND lower(replace(replace({PARTY_SQL},'  ',' '),'  ',' '))=lower(?)"
+        args.append(" ".join(party.split()))
     if status:
         sql += " AND status=?"
         args.append(status)
@@ -773,7 +777,7 @@ def _facet_projects(user, where, args):
     return {"projects": rows, "no_project": bool(none)}
 
 
-FACETS = {"type": "contract_type", "status": "status", "lifecycle": "lifecycle_status", "year": YEAR_SQL, "party": "party_b",
+FACETS = {"type": "contract_type", "status": "status", "lifecycle": "lifecycle_status", "year": YEAR_SQL, "party": PARTY_SQL,
           "signing": "CASE WHEN relation='supplement' THEN 'supplement' ELSE signing_kind END", "pay_mode": "payment_mode",
           "open_ended": "CASE WHEN open_ended=1 THEN '1' ELSE '0' END"}
 
@@ -813,7 +817,7 @@ def list_contracts(q: str = "", type: str = "", party: str = "", status: str = "
     without it, the whole list (used by the AI assistant's contract picker)."""
     can_projects, can_payments = _has(user, "module.projects"), _has(user, "module.payments")
     where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project if can_projects else "", signing, supplier, pay_mode, open_ended)
-    sql = f"SELECT contracts.*, {YEAR_SQL} AS year, {_project_name_sql(user)} FROM contracts WHERE {where}{CONTRACT_ORDER}"
+    sql = f"SELECT contracts.*, {PARTY_SQL} AS party_name, {YEAR_SQL} AS year, {_project_name_sql(user)} FROM contracts WHERE {where}{CONTRACT_ORDER}"
     total = None
     if page_size > 0:
         page_size = min(page_size, 200)
@@ -937,9 +941,10 @@ def set_contract_supplier(cid: int, body: dict = Body(...), user=Depends(require
     if sid is not None and (not isinstance(sid, int) or isinstance(sid, bool)):
         raise HTTPException(400, "Invalid supplier")
     new = suppliers.get(sid)["name"] if sid else None
-    if sid != row["supplier_id"]:
+    if sid != row["supplier_id"] or row["supplier_match"] != "manual":     # the same supplier: a person has checked it
         old = suppliers.get(row["supplier_id"])["name"] if row["supplier_id"] else None
-        db.ex("UPDATE contracts SET supplier_id=?, updated_at=?, updated_by=? WHERE id=?", (sid, db.now(), _name(user), cid))
+        db.ex("UPDATE contracts SET supplier_id=?, supplier_match='manual', updated_at=?, updated_by=? WHERE id=?",
+              (sid, db.now(), _name(user), cid))
         auth.log(user, "supplier", cid, {"old": old, "new": new})
     return get_contract(cid, user)
 
@@ -967,6 +972,8 @@ def get_contract(cid: int, user=Depends(current_user)):
     sup = row.pop("supplier_id", None)
     row["supplier"] = db.q("SELECT id, name, category FROM suppliers WHERE id=?", (sup,), one=True) \
         if sup and _has(user, "module.suppliers") else None
+    row["supplier_candidates"] = suppliers.candidates(row["party_b"]) \
+        if row["supplier_match"] == "none" and row["party_b"] and _has(user, "module.suppliers") else []
     return row
 
 
@@ -1080,7 +1087,7 @@ def stats(user=Depends(current_user)):
     cond, a = access.visible_sql(user, "contracts")
     by_status = {r["status"]: r["n"] for r in db.q(f"SELECT status, count(*) n FROM contracts WHERE {cond} GROUP BY status", a)}
     parties = [r["party_b"] for r in db.q(
-        f"SELECT DISTINCT party_b FROM contracts WHERE party_b IS NOT NULL AND {cond} ORDER BY party_b", a)]
+        f"SELECT DISTINCT {PARTY_SQL} party_b FROM contracts WHERE party_b IS NOT NULL AND {cond} ORDER BY 1", a)]
     years = sorted({(r["y"] or "")[:4] for r in db.q(
         f"SELECT coalesce(signing_date, effective_date, start_date, uploaded_at) y FROM contracts WHERE {cond}", a)} - {""},
         reverse=True)
@@ -1098,7 +1105,7 @@ def dashboard(user=Depends(current_user)):
     Project budgets come from /api/projects, which has its own permissions."""
     from datetime import date
     cond, args = access.visible_sql(user, "contracts")
-    rows = db.q("SELECT id, contract_no, title, title_zh, file_name, party_b, contract_type, currency, total_amount, end_date, status, "
+    rows = db.q(f"SELECT id, contract_no, title, title_zh, file_name, {PARTY_SQL} party_b, contract_type, currency, total_amount, end_date, status, "
                 "relation, parent_id, signing_date, "
                 f"coalesce(lifecycle_status,'active') lifecycle, {YEAR_SQL} year FROM contracts WHERE {cond}", args)
     depts = access.departments_map([r["id"] for r in rows])
@@ -1656,7 +1663,7 @@ def payment_contracts(status: str = "pending", q: str = "", year: str = "", proj
     grouped, having, gargs = _payment_groups(user, status, q, year, project)
     total = db.q(f"SELECT count(*) n FROM ({grouped}) g WHERE {having}", gargs, one=True)["n"]
     page_size, page = min(max(page_size, 1), 100), max(page, 1)
-    rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, c.party_b, c.currency, "
+    rows = db.q(f"SELECT g.*, c.contract_no, c.title, c.title_zh, {suppliers.party_sql('c')} party_b, c.currency, "
                 f"{_project_name_sql(user, 'c')} FROM ({grouped}) g "
                 f"JOIN contracts c ON c.id=g.contract_id WHERE {having} "
                 f"ORDER BY g.overdue > 0 DESC, g.next_due IS NULL, g.next_due, g.contract_id DESC LIMIT ? OFFSET ?",
@@ -1710,7 +1717,7 @@ def payment_tracking(status: str = "", q: str = "", year: str = "", project: str
         args += [like, like]
     total = db.q("SELECT count(*) n " + sql, args, one=True)["n"]
     page_size, page = min(max(page_size, 1), 200), max(page, 1)
-    rows = db.q("SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, contracts.party_b, "
+    rows = db.q(f"SELECT p.*, contracts.contract_no, contracts.title, contracts.title_zh, {PARTY_SQL} party_b, "
                 "(SELECT count(*) FROM payment_files f WHERE f.payment_id=p.id) files " + sql +
                 f" ORDER BY {ok}, p.due_date IS NULL, p.due_date, contracts.id DESC, p.seq LIMIT ? OFFSET ?",
                 args + [page_size, (page - 1) * page_size])
@@ -1746,6 +1753,7 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
     else:
         where, args = _contract_filter(user, q, type, party, status, lifecycle, year, dept, project, signing, supplier, pay_mode, open_ended)
         rows = db.q(f"SELECT contracts.* FROM contracts WHERE {where}{CONTRACT_ORDER}", args)
+    listed = {x["id"]: x["name"] for x in db.q("SELECT id, name FROM suppliers")}
     names = {p["id"]: p["name"] for p in db.q(f"SELECT id, name FROM projects WHERE {access.projects_sql(user)}")} if _has(user, "module.projects") else {}
     auth.log(user, "export", detail={"contracts": len(rows)})
     wb = Workbook()
@@ -1770,19 +1778,20 @@ def export_xlsx(ids: str = "", q: str = "", type: str = "", party: str = "", sta
         d = json.loads(r["data_json"]) if r.get("data_json") else {}
         data.append([r["id"], r["contract_no"], names.get(r.get("project_id")), r["title"], r["title_zh"], r["contract_type"],
                      "补充协议 Supplement" if r["relation"] == "supplement" else {"new": "新签 New", "renewal": "续签 Renewal"}.get(r["signing_kind"]),
-                     None if r["relation"] == "supplement" else r["renewal_no"], r["party_a"], r["party_b"],
+                     None if r["relation"] == "supplement" else r["renewal_no"], r["party_a"], r["party_b"], listed.get(r["supplier_id"]),
+                     {"exact": "一致 Exact", "close": "待核对 To check", "none": "未匹配 Not found", "manual": "人工核对 Checked"}.get(r["supplier_match"]),
                      r["signing_date"], r["effective_date"], r["start_date"], r["end_date"], relations.service_days(r["start_date"], r["end_date"]),
                      (d.get("basic") or {}).get("term_text"), r["currency"], r["total_amount"],
                      pricing.MODE_TEXT.get(r["payment_mode"]), {1: "是 Yes", 0: "否 No"}.get(r["open_ended"]), r["period_amount"], r["period_count"], r["price_cap"],
                      (d.get("amount") or {}).get("settlement_currency"), r["status"], r["lifecycle_status"],
                      r.get("uploaded_by"), r.get("confirmed_by"), r.get("confirmed_at"),
                      d.get("summary_zh"), r["file_name"]])
-    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "签署日期 Signed",
+    sheet(ws, ["ID", "合同号 No.", "项目 Project", "名称 Title", "中文名称", "类型 Type", "签约类型 Signing", "续签次数 Renewal no.", "甲方 Party A", "乙方 Party B", "名单供应商 Supplier", "供应商匹配 Match", "签署日期 Signed",
                "生效日期 Effective", "服务开始 Service from", "服务结束 Service to", "服务天数 Service days", "期限 Term", "币种 Currency", "总金额 Total",
                "付款方式 Payment", "开口合同 Open-ended", "每期金额 Per period", "期数 Periods", "金额上限 Cap",
                "结算币种 Settlement", "处理状态 Status", "合同状态 Lifecycle", "上传人 Uploaded by", "复核人 Reviewed by",
                "复核时间 Reviewed at", "中文摘要 Summary", "文件 File"],
-          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 12, 12, 12, 12, 10, 30, 8, 14, 14, 10, 14, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
+          data, [6, 18, 24, 40, 30, 10, 14, 10, 30, 30, 30, 14, 12, 12, 12, 12, 10, 30, 8, 14, 14, 10, 14, 8, 14, 10, 10, 10, 12, 12, 18, 60, 40])
 
     ws2 = wb.create_sheet("明细 Line items")
     data = []

@@ -52,38 +52,127 @@ def _index(rows):
     return out
 
 
+# roles and registration numbers that a contract writes next to the name: "PortumIT Ltd. (SUPPLIER), company no. 5…"
+_ROLE = re.compile(r"\(\s*(?:the\s+)?[\"“”'‘’]*(?:supplier|client|customer|contractor|vendor|seller|service provider|provider|licensor|lessor|"
+                   r"consultant|company|party\s*[ab]|乙方|供应商|供方|卖方|承包商|服务商)[\"“”'‘’]*\s*\)", re.I)
+_REG = re.compile(r"[\s,;(\-–]*(?:\b(?:a\s+)?(?:private\s+)?(?:company|registration|registered|business|tax|vat|corporate|reg\.?|co\.)\s*"
+                  r"(?:registration\s*|identification\s*)?(?:no\b|nos\b|number\b|id\b|#)|\bc\.?n\.?\s*\d|\bח\.?פ|\[redacted\]|\bhereinafter\b).*$", re.I | re.S)
+_LOOKALIKE = str.maketrans({"1": "i", "l": "i", "0": "o", "5": "s", "8": "b", "2": "z"})
+CLOSE = 0.86        # similarity from which a name is taken for a misread name of the list
+SUGGEST = 0.7       # similarity from which a name is offered for choice
+
+
+def clean_party(text):
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = _REG.sub("", _ROLE.sub(" ", s)).strip(" ,;")
+    return s or str(text or "").strip()
+
+
+def _shape(k):
+    """Characters that text recognition confuses are made equal: l / I / 1, O / 0, rn / m, vv / w."""
+    return k.translate(_LOOKALIKE).replace("rn", "m").replace("vv", "w")
+
+
+def _all():
+    return db.q("SELECT id, name, former_names, active FROM suppliers")
+
+
+def _score(a, b):
+    from difflib import SequenceMatcher
+    if min(len(a), len(b)) >= 8 and (a in b or b in a):
+        return 0.9
+    return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def rank(text, rows):
+    """[(similarity, supplier id)] for the active suppliers, best first."""
+    head, tail = _split_tail(clean_party(text))
+    mine = {_shape(k) for k in (key(clean_party(text)), key(head), key(tail)) if len(k) >= 3}
+    out = []
+    for r in rows:
+        if r["active"] and mine:
+            theirs = {_shape(k) for n in _names(r) for k in (key(n), key(_split_tail(n)[0])) if len(k) >= 3}
+            if theirs:
+                out.append((max(_score(a, b) for a in mine for b in theirs), r["id"]))
+    return sorted(out, key=lambda x: (-x[0], x[1]))
+
+
 def match(text, index=None):
     """Supplier id for a party name, only if the name is the same and exactly one supplier has it; otherwise None."""
     if not text:
         return None
     if index is None:
-        index = _index(db.q("SELECT id, name, former_names FROM suppliers"))
-    head, tail = _split_tail(text)
+        index = _index(_all())
     found = set()
-    for k in {key(text), key(head), key(tail)}:
-        found |= index.get(k, set())
+    for t in {str(text), clean_party(text)}:
+        head, tail = _split_tail(t)
+        for k in {key(t), key(head), key(tail)}:
+            found |= index.get(k, set())
     return found.pop() if len(found) == 1 else None
 
 
+def identify(text, rows=None, index=None, pages=""):
+    """("exact" | "close" | "none", supplier id). "exact": same name apart from case, spaces, punctuation and legal form.
+    "close": the only supplier with nearly the same name, or the only one named in the contract text; a person has to check it."""
+    rows = _all() if rows is None else rows
+    sid = match(text, index if index is not None else _index(rows))
+    if sid:
+        return "exact", sid
+    top = rank(text, rows) if text else []
+    if top and top[0][0] >= CLOSE and (len(top) == 1 or top[0][0] - top[1][0] >= 0.04):
+        return "close", top[0][1]
+    if pages:
+        body = _shape(key(pages))
+        named = {r["id"] for r in rows if r["active"] for n in _names(r) if len(key(n)) >= 10 and _shape(key(n)) in body}
+        if len(named) == 1:
+            return "close", named.pop()
+    return "none", None
+
+
+def candidates(text, limit=3):
+    """Suppliers with a similar name, for the person who checks the contract."""
+    rows = _all()
+    names = {r["id"]: r["name"] for r in rows}
+    return [{"id": i, "name": names[i]} for score, i in rank(text, rows)[:limit] if score >= SUGGEST]
+
+
+def party_sql(alias="contracts"):
+    """Party B as shown in lists: the name in the supplier list, else the name written in the contract."""
+    return f"coalesce((SELECT sup.name FROM suppliers sup WHERE sup.id={alias}.supplier_id), {alias}.party_b)"
+
+
+def _first_pages(cid):
+    return " ".join(p["text"] or "" for p in db.q("SELECT text FROM pages WHERE contract_id=? AND page_no<=2 ORDER BY page_no", (cid,)))
+
+
 def link(cid, renamed=False):
-    """Set the supplier of a contract from its party B, if none is set (or if party B was just changed)."""
-    r = db.q("SELECT party_b, supplier_id FROM contracts WHERE id=?", (cid,), one=True)
-    if not r or (r["supplier_id"] and not renamed):
+    """Set the supplier of a contract from its party B. A supplier chosen by a person stays, unless party B was changed
+    to the exact name of another one. supplier_match: exact / close / none / manual (chosen or checked by a person)."""
+    r = db.q("SELECT party_b, supplier_id, supplier_match FROM contracts WHERE id=?", (cid,), one=True)
+    if not r:
         return
-    sid = match(r["party_b"])
-    if sid and sid != r["supplier_id"]:
-        db.ex("UPDATE contracts SET supplier_id=? WHERE id=?", (sid, cid))
+    how, sid = identify(r["party_b"], pages=_first_pages(cid)) if r["party_b"] else ("none", None)
+    if r["supplier_match"] == "manual" and not (renamed and how == "exact"):
+        return
+    if (how, sid) != (r["supplier_match"], r["supplier_id"]):
+        db.ex("UPDATE contracts SET supplier_id=?, supplier_match=? WHERE id=?", (sid, how, cid))
 
 
 def link_missing():
-    """After suppliers were added or renamed: contracts that have no supplier yet."""
-    index = _index(db.q("SELECT id, name, former_names FROM suppliers"))
+    """After suppliers were added or renamed: contracts whose supplier is unknown or not checked yet."""
+    rows = _all()
+    index = _index(rows)
     n = 0
-    for r in db.q("SELECT id, party_b FROM contracts WHERE supplier_id IS NULL AND party_b IS NOT NULL"):
-        sid = match(r["party_b"], index)
-        if sid:
-            db.ex("UPDATE contracts SET supplier_id=? WHERE id=?", (sid, r["id"]))
-            n += 1
+    for r in db.q("SELECT id, party_b, supplier_id, supplier_match FROM contracts WHERE party_b IS NOT NULL "
+                  "AND (supplier_id IS NULL OR coalesce(supplier_match,'') NOT IN ('exact','manual'))"):
+        how, sid = identify(r["party_b"], rows, index, _first_pages(r["id"]))
+        if r["supplier_match"] == "manual" and how != "exact":
+            continue                                    # a person said that the supplier is not in the list
+        if r["supplier_id"] and not r["supplier_match"] and sid != r["supplier_id"]:
+            how, sid = "manual", r["supplier_id"]       # linked by a person before supplier_match existed
+        if (how, sid) != (r["supplier_match"], r["supplier_id"]):
+            db.ex("UPDATE contracts SET supplier_id=?, supplier_match=? WHERE id=?", (sid, how, r["id"]))
+            n += sid is not None and sid != r["supplier_id"]
     return n
 
 

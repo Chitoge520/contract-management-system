@@ -512,6 +512,10 @@ h2.sec { font-size: 16px; font-weight: 600; margin: 6px 0 12px; }
 .pick-turn button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #DCDFE6; border-radius: 4px; background: #fff; color: var(--el-color-primary); cursor: pointer; }
 .pick-turn button:hover:not(:disabled) { border-color: var(--el-color-primary); }
 .pick-turn button:disabled { color: #C0C4CC; cursor: default; }
+.party-cell { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; }
+.sup-alert .el-alert__title { font-size: 14px; }
+.sup-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.sup-acts .el-button { margin-left: 0; }
 .link-form { margin-bottom: 6px; }
 .up-off { opacity: .5; }
 .fam { list-style: none; margin: 0; padding: 0; }

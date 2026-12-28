@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 
-from . import access, auth, db, llm, payments, relations
+from . import access, auth, db, llm, payments, relations, suppliers
 
 MAX_TOOL_ROUNDS = 8
 HISTORY_MESSAGES = 12
@@ -150,7 +150,7 @@ def _projects_cond(projects):
 
 def tool_search_contracts(ids, query="", contract_type=None, party=None, year=None, project=None, limit=20, projects=None):
     marks, args = _ids_sql(ids)
-    sql = (f"SELECT contracts.*, projects.name project_name, projects.code project_code FROM contracts "
+    sql = (f"SELECT contracts.*, {suppliers.party_sql()} supplier_name, projects.name project_name, projects.code project_code FROM contracts "
            f"LEFT JOIN projects ON projects.id=contracts.project_id{_projects_cond(projects)} WHERE contracts.id IN {marks}")
     if project:
         sql += " AND lower(coalesce(projects.name,'')||' '||coalesce(projects.code,'')) LIKE ?"
@@ -164,14 +164,14 @@ def tool_search_contracts(ids, query="", contract_type=None, party=None, year=No
         sql += " AND contract_type=?"
         args.append(contract_type)
     if party:
-        sql += " AND lower(coalesce(party_b,'')||' '||coalesce(party_a,'')) LIKE ?"
+        sql += f" AND lower(coalesce(party_b,'')||' '||coalesce(party_a,'')||' '||coalesce({suppliers.party_sql()},'')) LIKE ?"
         args.append(f"%{party.lower()}%")
     if year:
         sql += " AND substr(coalesce(signing_date, effective_date, start_date, uploaded_at),1,4)=?"
         args.append(str(year))
     rows = db.q(sql + " ORDER BY contracts.id DESC LIMIT ?", args + [min(int(limit or 20), 50)])
     return [{"id": r["id"], "contract_no": r["contract_no"], "project": r["project_name"], "title": r["title"], "title_zh": r["title_zh"],
-             "party_a": r["party_a"], "party_b": r["party_b"], "type": r["contract_type"],
+             "party_a": r["party_a"], "party_b": r["supplier_name"], "type": r["contract_type"],
              "total_amount": r["total_amount"], "currency": r["currency"], "signing_date": r["signing_date"],
              "payment_mode": r["payment_mode"], "open_ended_total": None if r["open_ended"] is None else bool(r["open_ended"]),
              "fee_per_period": r["period_amount"], "price_cap": r["price_cap"],
@@ -243,13 +243,13 @@ def tool_read_pages(ids, contract_id, pages):
 def tool_list_line_items(ids, query="", contract_id=None, party=None, limit=60):
     target = {int(contract_id)} & ids if contract_id else ids
     marks, args = _ids_sql(target)
-    sql = (f"SELECT li.*, c.contract_no, c.party_b FROM line_items li JOIN contracts c ON c.id=li.contract_id "
+    sql = (f"SELECT li.*, c.contract_no, {suppliers.party_sql('c')} party_b FROM line_items li JOIN contracts c ON c.id=li.contract_id "
            f"WHERE li.contract_id IN {marks}")
     for w in (query or "").split():
         sql += " AND lower(coalesce(li.name,'')||' '||coalesce(li.name_zh,'')||' '||coalesce(li.description,'')||' '||coalesce(li.category,'')) LIKE ?"
         args.append(f"%{w.lower()}%")
     if party:
-        sql += " AND lower(coalesce(c.party_b,'')) LIKE ?"
+        sql += f" AND lower(coalesce(c.party_b,'')||' '||coalesce({suppliers.party_sql('c')},'')) LIKE ?"
         args.append(f"%{party.lower()}%")
     rows = db.q(sql + " ORDER BY c.id DESC, li.seq LIMIT ?", args + [min(int(limit or 60), 150)])
     return [{"contract_id": r["contract_id"], "contract_no": r["contract_no"], "party_b": r["party_b"], "item": r["name"],
@@ -274,7 +274,7 @@ def tool_list_payments(ids, contract_id=None, status="all", limit=60):
     marks, args = _ids_sql(target)
     ok = payments.paid_sql("p")
     today = payments.today()
-    sql = (f"SELECT p.*, c.contract_no, c.party_b, (SELECT count(*) FROM payment_files f WHERE f.payment_id=p.id) proofs "
+    sql = (f"SELECT p.*, c.contract_no, {suppliers.party_sql('c')} party_b, (SELECT count(*) FROM payment_files f WHERE f.payment_id=p.id) proofs "
            f"FROM payments p JOIN contracts c ON c.id=p.contract_id WHERE p.contract_id IN {marks}")
     if status == "paid":
         sql += f" AND {ok}"

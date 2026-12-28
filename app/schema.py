@@ -467,10 +467,17 @@ def step_payment_mode(c):
         c.execute("ALTER TABLE projects ADD COLUMN is_it INTEGER")      # 1 / 0 / NULL = not chosen yet
 
 
+# ---------------------------------------------------------------- step 16
+# How the supplier of a contract was found: exact / close (to be checked) / none / manual.
+def step_supplier_match(c):
+    if "supplier_match" not in _columns(c, "contracts"):
+        c.execute("ALTER TABLE contracts ADD COLUMN supplier_match TEXT")
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
               step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
               step_project_departments, step_project_period, step_suppliers_links,
-              step_payment_mode]
+              step_payment_mode, step_supplier_match]
 LATEST = len(MIGRATIONS)
 
 
