@@ -81,7 +81,10 @@ window.I18N = {
     f_warranty: '质保', f_penalties: '违约金', f_key_clauses: '关键条款', f_type_specific: '类型专属', f_attachments: '附件',
     f_summary_zh: '中文摘要', f_summary_en: '英文摘要', f_scope_zh: '中文范围', f_scope_en: '英文范围', f_contract_type: '合同类型', f_risk_notes_zh: '注意事项',
 
-    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', arcDownloadAll: '下载全部（{n} 个，{s}）', nFiles: '{n} 个文件', a_project_archive_download: '下载项目全部归档文件', serviceDays: '服务天数', totalDays: '共 {n} 天', nDays: '{n} 天', endMoved: '补充协议将结束日期调整为 {d}',
+    remove: '删除', department: '部门', position: '岗位', companyWide: '全公司可见', changeDept: '调整部门', payMode: '付款方式', pm_one_time: '一次性付款', pm_monthly: '按月付款', pm_quarterly: '按季付款', pm_yearly: '按年付款', pm_staged: '分阶段付款', pm_per_order: '按次付款',
+    per_monthly: '每月', per_quarterly: '每季', per_yearly: '每年', feeFor_monthly: '每月金额', feeFor_quarterly: '每季金额', feeFor_yearly: '每年金额', periodAmount: '每期金额', periodCount: '期数',
+    openEnded: '开口合同', openYes: '开口合同', openNo: '非开口合同', priceCap: '金额上限', capOf: '上限 {v}', byAi: '由 AI 识别', isYes: '是', isNo: '否',
+    matchedFee: '明细与每期金额一致', unmatchedFee: '明细合计与每期金额不一致，请核对', isIt: '信息化项目', itYes: '信息化项目', itNo: '非信息化项目', isItNeeded: '请选择是否信息化项目', pj_is_it: '信息化项目', arcDownloadAll: '下载全部（{n} 个，{s}）', nFiles: '{n} 个文件', a_project_archive_download: '下载项目全部归档文件', serviceDays: '服务天数', totalDays: '共 {n} 天', nDays: '{n} 天', endMoved: '补充协议将结束日期调整为 {d}',
     k_supplement: '补充协议', relation: '关联方式', relNone: '无关联', rel_renewal: '续签自', rel_supplement: '主合同', changeRelation: '调整关联', pickContract: '请选择合同',
     contractOfOtherDept: '其他部门的合同', familyTitle: '关联合同', familyHidden: '另有 {n} 份关联合同属于其他部门', thisContract: '当前合同', vsPrevious: '较上一份',
     projectParent: '延续自', projectNext: '后续项目', pj_parent: '延续自',
@@ -228,7 +231,10 @@ window.I18N = {
     f_warranty: 'Warranty', f_penalties: 'Penalties', f_key_clauses: 'Key clauses', f_type_specific: 'Type-specific', f_attachments: 'Annexes',
     f_summary_zh: 'Chinese summary', f_summary_en: 'English summary', f_scope_zh: 'Chinese scope', f_scope_en: 'English scope', f_contract_type: 'Type', f_risk_notes_zh: 'Points to check',
 
-    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', arcDownloadAll: 'Download all ({n}, {s})', nFiles: '{n} files', a_project_archive_download: 'Downloaded all project files', serviceDays: 'Service days', totalDays: '{n} days', nDays: '{n} days', endMoved: 'End date changed to {d} by a supplementary agreement',
+    remove: 'Delete', department: 'Department', position: 'Position', companyWide: 'Company-wide', changeDept: 'Change departments', payMode: 'Payment', pm_one_time: 'One payment', pm_monthly: 'Monthly', pm_quarterly: 'Quarterly', pm_yearly: 'Yearly', pm_staged: 'In stages', pm_per_order: 'Per order',
+    per_monthly: 'monthly', per_quarterly: 'quarterly', per_yearly: 'yearly', feeFor_monthly: 'Monthly fee', feeFor_quarterly: 'Quarterly fee', feeFor_yearly: 'Yearly fee', periodAmount: 'Fee per period', periodCount: 'Periods',
+    openEnded: 'Open-ended', openYes: 'Open-ended', openNo: 'Fixed price', priceCap: 'Price cap', capOf: 'cap {v}', byAi: 'Let AI decide', isYes: 'Yes', isNo: 'No',
+    matchedFee: 'Items match the fee per period', unmatchedFee: 'Items do not match the fee per period; please check', isIt: 'IT project', itYes: 'IT project', itNo: 'Not IT', isItNeeded: 'Choose whether this is an IT project', pj_is_it: 'IT project', arcDownloadAll: 'Download all ({n}, {s})', nFiles: '{n} files', a_project_archive_download: 'Downloaded all project files', serviceDays: 'Service days', totalDays: '{n} days', nDays: '{n} days', endMoved: 'End date changed to {d} by a supplementary agreement',
     k_supplement: 'Supplement', relation: 'Link', relNone: 'Not linked', rel_renewal: 'Renews', rel_supplement: 'Main contract', changeRelation: 'Change link', pickContract: 'Choose a contract',
     contractOfOtherDept: 'Contract of another department', familyTitle: 'Linked contracts', familyHidden: '{n} more linked contracts belong to other departments', thisContract: 'This contract', vsPrevious: 'vs previous',
     projectParent: 'Continues', projectNext: 'Continued by', pj_parent: 'continues',

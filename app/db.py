@@ -18,6 +18,7 @@ _lock = threading.RLock()
 SCALAR_FIELDS = [
     "contract_type", "contract_no", "title", "title_zh", "party_a", "party_b",
     "signing_date", "effective_date", "start_date", "end_date", "signing_kind", "renewal_no", "currency", "total_amount",
+    "payment_mode", "open_ended", "period_amount", "period_count", "price_cap",
 ]
 
 
@@ -147,7 +148,9 @@ def clean_signing(data):
 
 def save_data(cid, data, model=None):
     """Persist the (possibly edited) extraction JSON and sync searchable columns + line items."""
+    from . import pricing
     clean_signing(data)
+    pricing.clean(data, from_ai=bool(model))
     basic = data.get("basic", {}) or {}
     amount = data.get("amount", {}) or {}
     vals = {
@@ -165,6 +168,11 @@ def save_data(cid, data, model=None):
         "renewal_no": basic.get("renewal_no"),
         "currency": amount.get("currency"),
         "total_amount": to_float(amount.get("total_amount")),
+        "payment_mode": amount.get("payment_mode"),
+        "open_ended": None if amount.get("open_ended") is None else int(bool(amount["open_ended"])),
+        "period_amount": to_float(amount.get("period_amount")),
+        "period_count": amount.get("period_count"),
+        "price_cap": to_float(amount.get("price_cap")),
     }
     sets = ", ".join(f"{k}=?" for k in vals)
     args = list(vals.values()) + [json.dumps(data, ensure_ascii=False), now()]

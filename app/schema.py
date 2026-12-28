@@ -455,9 +455,22 @@ def step_suppliers_links(c):
             c.execute("UPDATE roles SET permissions=? WHERE key=?", (json.dumps(add + perms), r["key"]))
 
 
+# ---------------------------------------------------------------- step 15
+# How a contract is paid, open-ended contracts, IT projects.
+def step_payment_mode(c):
+    cols = _columns(c, "contracts")
+    for name, kind in (("payment_mode", "TEXT"), ("open_ended", "INTEGER"), ("period_amount", "REAL"),
+                       ("period_count", "INTEGER"), ("price_cap", "REAL")):
+        if name not in cols:
+            c.execute(f"ALTER TABLE contracts ADD COLUMN {name} {kind}")
+    if "is_it" not in _columns(c, "projects"):
+        c.execute("ALTER TABLE projects ADD COLUMN is_it INTEGER")      # 1 / 0 / NULL = not chosen yet
+
+
 MIGRATIONS = [step_baseline, step_foreign_keys, step_search_text, step_payments, step_projects, step_modules,
               step_security, step_dept_modules, step_project_stages, step_project_budget, step_signing_kind,
-              step_project_departments, step_project_period, step_suppliers_links]
+              step_project_departments, step_project_period, step_suppliers_links,
+              step_payment_mode]
 LATEST = len(MIGRATIONS)
 
 

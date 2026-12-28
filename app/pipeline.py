@@ -48,6 +48,8 @@ def _process(cid, stage, current=None):
     with db._lock:
         if not _exists(cid):
             return
+        if row["open_ended"] is not None and not row["data_json"]:   # chosen by the person who uploaded it
+            data.setdefault("amount", {})["open_ended"] = bool(row["open_ended"])
         db.save_data(cid, data, model)
         suppliers.link(cid)
         relations.apply_signing(cid)

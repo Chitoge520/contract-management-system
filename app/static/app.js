@@ -20,6 +20,8 @@ const TYPES = ['software', 'purchase', 'lease', 'service', 'other'];
 const STATUSES = ['queued', 'reading', 'extracting', 'review', 'confirmed', 'failed'];
 const SIGNINGS = ['new', 'renewal'];
 const RELATIONS = ['renewal', 'supplement'];
+const PAY_MODES = ['one_time', 'monthly', 'quarterly', 'yearly', 'staged', 'per_order'];
+const PERIODIC = ['monthly', 'quarterly', 'yearly'];
 const LIFECYCLES = ['draft', 'active', 'completed', 'terminated'];
 const WORKING = ['queued', 'reading', 'extracting'];
 const ROLES = ['admin', 'editor', 'viewer'];
@@ -133,19 +135,24 @@ function pathLabel(path) {
 const FIELD_LABELS = { contract_no: 'contractNo', title: 'title', title_zh: 'title', party_a: 'partyA', party_b: 'partyB',
   signing_date: 'signingDate', effective_date: 'effectiveDate', start_date: 'startDate', end_date: 'endDate', term_text: 'termText',
   signing_kind: 'signingKind', renewal_no: 'renewalNo', governing_law: 'governingLaw', dispute_resolution: 'dispute', currency: 'currency', settlement_currency: 'settlement',
+  payment_mode: 'payMode', open_ended: 'openEnded', period_amount: 'periodAmount', period_count: 'periodCount', price_cap: 'priceCap',
   total_amount: 'totalAmount', amount: 'amount', name: 'item', name_zh: 'itemZh', description: 'desc', category: 'category',
   quantity: 'qty', unit: 'unit', unit_price: 'unitPrice', page: 'page', trigger: 'trigger', trigger_zh: 'trigger',
   percentage: 'percent', due_rule: 'due', conditions: 'conditions', deadline_rule: 'deadlineRule', deadline_date: 'deadlineDate',
   deliverables: 'deliverables', period: 'wPeriod', start_rule: 'wStart', content: 'wContent', rule: 'pRule', cap: 'pCap',
   topic: 'topic', topic_zh: 'topic', section: 'section', label: 'label', label_zh: 'label', value: 'value', tax_note: 'taxNote',
   exchange_rate_rule: 'fxRule', total_amount_text: 'totalText', party_a_address: 'addrA', party_b_address: 'addrB' };
-function showVal(v) { return v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)); }
+function showVal(v) { return typeof v === 'boolean' ? t(v ? 'isYes' : 'isNo') : PAY_MODES.includes(v) ? t('pm_' + v) : v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)); }
 function who(name) { return name || t('system'); }
 // service period: 2026-01-01 至 2028-12-31
 function periodOf(r) {
   const m = v => (/^\d{4}-\d{2}/.test(v || '') ? v.slice(0, 10) : '');
   const a = m(r.start_date), b = m(r.end_date);
   return a && b ? t('periodRange', { a, b }) : a ? t('periodFrom', { a }) : b ? t('periodTo', { b }) : '';
+}
+// "每月 70,400 × 12" for a recurring fee
+function feeOf(r) {
+  return PERIODIC.includes(r.payment_mode) && r.period_amount ? t('per_' + r.payment_mode) + ' ' + fmt(r.period_amount) + (r.period_count ? ' × ' + r.period_count : '') : '';
 }
 // days left until the end date in force; '' where no reminder is due
 function daysLeftOf(r) {
@@ -160,7 +167,7 @@ function signingOf(r) {
 const roleNames = reactive({});
 function roleName(key) { return ['admin', 'editor', 'viewer'].includes(key) ? t('r_' + key) : (roleNames[key] || key); }
 
-const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
+const mixin = { methods: { t, fmt, statusTag, can, who, periodOf, signingOf, daysLeftOf, feeOf }, computed: { lang() { return store.lang; }, vw() { return store.vw; } } };
 
 // ---------- small components ----------
 const PageRef = {
@@ -541,7 +548,7 @@ const ListView = {
     const rows = ref([]); const stats = ref({ by_status: {}, parties: [], years: [], count: 0 });
     const loading = ref(true); const showUpload = ref(false); const uploader = ref(null);
     const up = reactive({ total: 0, done: 0, created: 0 });
-    const f = reactive({ q: '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: '', supplier: '' });
+    const f = reactive({ q: '', type: '', party: '', year: '', status: '', lifecycle: '', signing: '', dept: '', project: '', supplier: '', pay_mode: '', open_ended: '' });
     for (const k in f) if (store.route.query[k]) f[k] = store.route.query[k];   // links from the dashboard and the projects page
     const projects = ref([]);
     api('/api/projects').then(r => { projects.value = r.projects; }).catch(() => {});
@@ -570,13 +577,13 @@ const ListView = {
       if (rows.value.some(r => WORKING.includes(r.status))) timer = setTimeout(load, 3000);
     }
     function firstPage() { page.value = 1; load(); }
-    watch(() => [f.type, f.party, f.year, f.status, f.lifecycle, f.signing, f.dept, f.project, f.supplier], firstPage);
+    watch(() => [f.type, f.party, f.year, f.status, f.lifecycle, f.signing, f.dept, f.project, f.supplier, f.pay_mode, f.open_ended], firstPage);
     watch(() => f.q, () => { clearTimeout(debounce); debounce = setTimeout(firstPage, 300); });
     function onPage(n) { page.value = n; load(); window.scrollTo(0, 0); }
     function onPageSize(n) { pageSize.value = n; try { localStorage.setItem('cms_page_size', n); } catch (e) {} firstPage(); }
     onMounted(load);
     onBeforeUnmount(() => clearTimeout(timer));
-    const filtered = computed(() => !!(f.q || f.type || f.party || f.year || f.status || f.lifecycle || f.signing || f.dept || f.project || f.supplier));
+    const filtered = computed(() => !!(f.q || f.type || f.party || f.year || f.status || f.lifecycle || f.signing || f.dept || f.project || f.supplier || f.pay_mode || f.open_ended));
     const searching = computed(() => !!f.q.trim());
     const working = computed(() => WORKING.reduce((a, s) => a + (stats.value.by_status[s] || 0), 0));
 
@@ -603,11 +610,11 @@ const ListView = {
       ElMessage.error(msg); finishOne();
     }
     // new contracts can go into a project and be linked with an earlier or main contract
-    const link = reactive({ project_id: null, relation: '', parent_id: null }); const options = ref([]);
+    const link = reactive({ project_id: null, relation: '', parent_id: null, open_ended: '' }); const options = ref([]);
     const linkReady = computed(() => !link.relation || !!link.parent_id);
-    const uploadData = computed(() => ({ project_id: link.project_id || '', relation: link.relation || '', parent_id: link.relation && link.parent_id || '' }));
+    const uploadData = computed(() => ({ project_id: link.project_id || '', relation: link.relation || '', parent_id: link.relation && link.parent_id || '', open_ended: link.open_ended }));
     function openUpload() {
-      Object.assign(link, { project_id: null, relation: '', parent_id: null }); showUpload.value = true;
+      Object.assign(link, { project_id: null, relation: '', parent_id: null, open_ended: '' }); showUpload.value = true;
       api('/api/contracts/options').then(r => { options.value = r; }).catch(() => {});
     }
     function pickParent(id) {   // the project of the earlier contract, unless another one was chosen
@@ -623,7 +630,7 @@ const ListView = {
     function exportXlsx() { location.href = '/api/export.xlsx?' + filterParams().toString(); }
     function titleOf(r) { return (store.lang === 'zh' ? (r.title_zh || r.title) : (r.title || r.title_zh)) || r.file_name; }
     return { projects, depts, rows, stats, f, loading, filtered, page, pageSize, total, onPage, onPageSize, searching, working, showUpload, uploader, up, onChange, onUploaded, onUploadError,
-      onDialogClosed, exportXlsx, titleOf, link, options, linkReady, uploadData, openUpload, pickParent, supplierName, RELATIONS, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
+      onDialogClosed, exportXlsx, titleOf, link, options, linkReady, uploadData, openUpload, pickParent, supplierName, RELATIONS, PAY_MODES, TYPES, SIGNINGS, STATUSES, LIFECYCLES, WORKING, go };
   },
   template: `
   <div>
@@ -648,6 +655,10 @@ const ListView = {
         <el-option v-for="x in TYPES" :key="x" :value="x" :label="t('t_' + x)" /></el-select>
       <el-select v-model="f.signing" :placeholder="t('signingKind')" clearable style="width:120px">
         <el-option v-for="x in SIGNINGS.concat('supplement')" :key="x" :value="x" :label="t('k_' + x)" /></el-select>
+      <el-select v-model="f.pay_mode" :placeholder="t('payMode')" clearable style="width:120px">
+        <el-option v-for="x in PAY_MODES" :key="x" :value="x" :label="t('pm_' + x)" /></el-select>
+      <el-select v-model="f.open_ended" :placeholder="t('openEnded')" clearable style="width:120px">
+        <el-option value="1" :label="t('openYes')" /><el-option value="0" :label="t('openNo')" /></el-select>
       <el-select v-model="f.party" :placeholder="t('party')" clearable filterable style="width:220px">
         <el-option v-for="x in stats.parties" :key="x" :value="x" :label="x" /></el-select>
       <el-select v-model="f.year" :placeholder="t('year')" clearable style="width:110px">
@@ -694,7 +705,10 @@ const ListView = {
             <span v-else class="muted small">{{ t('companyWide') }}</span>
           </template></el-table-column>
         <el-table-column :label="t('totalAmount')" width="165" align="right">
-          <template #default="{ row }"><span v-if="row.total_amount != null" class="money"><span class="cur">{{ row.currency }}</span> <span class="amt">{{ fmt(row.total_amount) }}</span></span></template></el-table-column>
+          <template #default="{ row }"><span v-if="row.total_amount != null" class="money"><span class="cur">{{ row.currency }}</span> <span class="amt">{{ fmt(row.total_amount) }}</span></span>
+            <div v-if="feeOf(row)" class="small num muted">{{ feeOf(row) }}</div>
+            <div v-if="row.price_cap" class="small num muted">{{ t('capOf', { v: fmt(row.price_cap, row.currency) }) }}</div>
+            <el-tag v-if="row.open_ended" size="small" type="warning" effect="plain">{{ t('openYes') }}</el-tag></template></el-table-column>
         <el-table-column v-if="can('module.payments')" :label="t('payProgress')" width="90">
           <template #default="{ row }"><template v-if="row.payments">
             <span :class="{ danger: row.payments.overdue }">{{ row.payments.paid }}/{{ row.payments.total }}</span>
@@ -728,6 +742,8 @@ const ListView = {
         <el-form-item :label="t('relation')"><el-radio-group v-model="link.relation">
           <el-radio-button value="">{{ t('relNone') }}</el-radio-button><el-radio-button v-for="x in RELATIONS" :key="x" :value="x">{{ t('k_' + x) }}</el-radio-button></el-radio-group></el-form-item>
         <el-form-item v-if="link.relation" :label="t('rel_' + link.relation)" required><ContractPick :model-value="link.parent_id" :options="options" @update:model-value="pickParent" /></el-form-item>
+        <el-form-item :label="t('openEnded')"><el-radio-group v-model="link.open_ended"><el-radio-button value="">{{ t('byAi') }}</el-radio-button>
+          <el-radio-button value="1">{{ t('isYes') }}</el-radio-button><el-radio-button value="0">{{ t('isNo') }}</el-radio-button></el-radio-group></el-form-item>
       </el-form>
       <el-upload ref="uploader" drag multiple action="/api/contracts" name="files" accept=".pdf,.docx,.txt" :data="uploadData" :disabled="!linkReady" :class="{ 'up-off': !linkReady }"
         :on-change="onChange" :on-success="onUploaded" :on-error="onUploadError">
@@ -1137,8 +1153,8 @@ const ProjectsView = {
   mixins: [mixin], components: { BudgetBar, FieldInput, ProjectDepts, ProjectLinks, MonthRange },
   setup() {
     const rows = ref([]); const without = ref(0); const loading = ref(true); const q = ref('');
-    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [], start_month: '', end_month: '', parent_id: null, parent_hidden: false });
-    const span = reactive({ from: '', to: '' });
+    const dlg = ref(false); const busy = ref(false); const form = reactive({ id: null, name: '', code: '', note: '', budget: null, budget_currency: '', department_ids: [], start_month: '', end_month: '', parent_id: null, parent_hidden: false, is_it: null });
+    const span = reactive({ from: '', to: '' }); const itOnly = ref('');
     const depts = ref([]);
     api('/api/departments').then(r => { depts.value = r; }).catch(() => {});
     async function load() {
@@ -1151,14 +1167,16 @@ const ProjectsView = {
       const k = q.value.trim().toLowerCase();
       // period filter: projects whose period overlaps the chosen months; projects without a period are left out
       return rows.value.filter(p => (!k || (p.name + ' ' + (p.code || '') + ' ' + (p.note || '')).toLowerCase().includes(k))
+        && (!itOnly.value || (itOnly.value === '1' ? p.is_it === 1 : p.is_it !== 1))
         && (!(span.from || span.to) || (p.start_month && (!span.to || p.start_month <= span.to) && (!span.from || p.end_month >= span.from))));
     });
-    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '', budget: null, budget_currency: '', start_month: '', end_month: '', parent_id: null, parent_hidden: false,
+    function openNew() { Object.assign(form, { id: null, name: '', code: '', note: '', budget: null, budget_currency: '', start_month: '', end_month: '', parent_id: null, parent_hidden: false, is_it: null,
       department_ids: store.user.department_id ? [store.user.department_id] : [] }); dlg.value = true; }
     function openEdit(p) { Object.assign(form, { id: p.id, name: p.name, code: p.code || '', note: p.note || '', budget: p.budget, budget_currency: p.budget_currency || '',
-      start_month: p.start_month || '', end_month: p.end_month || '', parent_id: p.parent_id || null, parent_hidden: !!p.parent_hidden, department_ids: (p.departments || []).map(d => d.id) }); dlg.value = true; }
+      start_month: p.start_month || '', end_month: p.end_month || '', parent_id: p.parent_id || null, parent_hidden: !!p.parent_hidden, is_it: p.is_it === null ? null : !!p.is_it, department_ids: (p.departments || []).map(d => d.id) }); dlg.value = true; }
     async function save() {
       if (!form.name.trim()) { ElMessage.error(t('projectNameNeeded')); return; }
+      if (form.is_it === null) { ElMessage.error(t('isItNeeded')); return; }
       if (!form.start_month !== !form.end_month) { ElMessage.error(t('periodBoth')); return; }
       const budget = num(form.budget);
       if (budget !== null && !form.budget_currency) { ElMessage.error(t('budgetCurrencyNeeded')); return; }
@@ -1166,6 +1184,7 @@ const ProjectsView = {
       try {
         const body = { name: form.name, code: form.code, note: form.note, budget, budget_currency: budget === null ? null : form.budget_currency,
           department_ids: form.department_ids, start_month: form.start_month || null, end_month: form.end_month || null };
+        body.is_it = form.is_it;
         if (!form.parent_hidden) body.parent_id = form.parent_id || null;
         if (form.id) await api('/api/projects/' + form.id, { method: 'PUT', json: body });
         else await api('/api/projects', { method: 'POST', json: body });
@@ -1191,7 +1210,7 @@ const ProjectsView = {
       catch (e) { ElMessage.error(e.message); }
       stBusy.value = false;
     }
-    return { span, projectPeriod, depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
+    return { itOnly, span, projectPeriod, depts, rows, without, loading, q, shown, dlg, busy, form, openNew, openEdit, save, remove, go,
       stDlg, stRows, stBusy, openStages, moveStage, saveStages };
   },
   template: `
@@ -1204,11 +1223,12 @@ const ProjectsView = {
       </div>
     </div>
     <div class="filters"><el-input v-model="q" :placeholder="t('projectSearch')" clearable class="grow"><template #prefix><el-icon><Search /></el-icon></template></el-input>
+      <el-select v-model="itOnly" :placeholder="t('isIt')" clearable style="width:140px"><el-option value="1" :label="t('itYes')" /><el-option value="0" :label="t('itNo')" /></el-select>
       <div class="period-filter"><span class="muted">{{ t('projectPeriod') }}</span><MonthRange :from="span.from" :to="span.to" @change="(a, b) => { span.from = a; span.to = b; }" /></div></div>
     <div class="panel" v-loading="loading">
       <el-table v-if="shown.length" :data="shown" style="width:100%" @row-click="p => go('project', p.id)" row-class-name="click">
         <el-table-column :label="t('project')" min-width="180">
-          <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a>
+          <template #default="{ row }"><a class="t-title" :href="'#/p/' + row.id" @click.stop>{{ row.name }}</a> <el-tag v-if="row.is_it" size="small" effect="plain">{{ t('itYes') }}</el-tag>
             <div class="muted small" v-if="row.code || row.note">{{ [row.code, row.note].filter(Boolean).join(' · ') }}</div>
             <div v-if="row.start_month" class="small num">{{ projectPeriod(row) }}</div>
             <ProjectLinks :p="row" />
@@ -1239,13 +1259,14 @@ const ProjectsView = {
             </template>
           </template></el-table-column>
       </el-table>
-      <el-empty v-else-if="!loading" :description="q ? t('noMatch') : span.from || span.to ? t('noProjectInPeriod') : t('noProjects')" />
+      <el-empty v-else-if="!loading" :description="q || itOnly ? t('noMatch') : span.from || span.to ? t('noProjectInPeriod') : t('noProjects')" />
     </div>
     <p v-if="without" class="note mt-s"><a href="#" @click.prevent="go('list', null, { project: 'none' })">{{ t('withoutProject', { n: without }) }}</a></p>
     <el-dialog v-model="dlg" :title="form.id ? t('editProject') : t('newProject')" width="460px">
       <el-form label-width="96px" label-position="left" @submit.prevent="save">
         <el-form-item :label="t('projectName')" required><el-input v-model="form.name" maxlength="100" /></el-form-item>
         <el-form-item :label="t('projectCode')"><el-input v-model="form.code" maxlength="50" :placeholder="t('optional')" /></el-form-item>
+        <el-form-item :label="t('isIt')" required><el-radio-group v-model="form.is_it"><el-radio :value="true">{{ t('isYes') }}</el-radio><el-radio :value="false">{{ t('isNo') }}</el-radio></el-radio-group></el-form-item>
         <el-form-item :label="t('projectParent')"><span v-if="form.parent_hidden" class="muted">{{ t('projectOfOtherDept') }}</span>
           <el-select v-else v-model="form.parent_id" filterable clearable :placeholder="t('optional')" style="width:100%">
             <el-option v-for="p in rows.filter(x => x.id !== form.id)" :key="p.id" :value="p.id" :label="p.name + (p.code ? ' · ' + p.code : '')" /></el-select></el-form-item>
@@ -1539,6 +1560,7 @@ const ProjectArchiveView = {
       <div><el-button link @click="go('projects')"><el-icon><ArrowLeft /></el-icon>{{ t('navProjects') }}</el-button>
         <h1>{{ p ? p.name : '' }}</h1><div class="sub" v-if="p && (p.code || p.note)">{{ [p.code, p.note].filter(Boolean).join(' · ') }}</div>
         <div v-if="p && p.start_month" class="small">{{ t('projectPeriod') }}：<span class="num">{{ projectPeriod(p) }}</span></div>
+        <div v-if="p && p.is_it"><el-tag size="small" effect="plain">{{ t('itYes') }}</el-tag></div>
         <ProjectLinks v-if="p" :p="p" />
         <ProjectDepts v-if="p && depts.length" :p="p" /></div>
       <div class="actions"><el-button v-if="p && files.length" tag="a" :href="'/api/projects/' + p.id + '/archive.zip'"><el-icon><Download /></el-icon>{{ t('arcDownloadAll', { n: files.length, s: fileSize(files.reduce((x, f) => x + (f.size || 0), 0)) }) }}</el-button>
@@ -1815,10 +1837,12 @@ const DetailView = {
       if (!d.value) return null;
       const items = d.value.line_items || [];
       const sum = items.reduce((a, it) => a + (num(it.amount) || 0), 0);
-      const total = num(d.value.amount && d.value.amount.total_amount);
-      if (!items.length || total === null) return null;
+      // the price list of a recurring fee is for one period; that of an open-ended contract has no total to match
+      const a = d.value.amount || {}; const fee = PERIODIC.includes(a.payment_mode) && num(a.period_amount) !== null;
+      const total = fee ? num(a.period_amount) : num(a.total_amount);
+      if (!items.length || total === null || (a.open_ended && !fee)) return null;
       const diff = Math.round((total - sum) * 100) / 100;
-      return { sum, total, diff, ok: Math.abs(diff) < 0.01 };
+      return { sum, total, diff, fee, mode: a.payment_mode, ok: Math.abs(diff) < 0.01 };
     });
 
     function ensure(x) {
@@ -1828,6 +1852,10 @@ const DetailView = {
     }
     let editBase = null;   // modification time when editing started: the server refuses the save if someone saved in between
     function startEdit() { draft.value = ensure(JSON.parse(JSON.stringify(c.value.data || {}))); editBase = c.value.updated_at; editing.value = true; }
+    function calcTotal() {   // recurring fee: total = fee x periods
+      const a = draft.value.amount; const f = num(a.period_amount), n = num(a.period_count);
+      if (PERIODIC.includes(a.payment_mode) && f && n) a.total_amount = Math.round(f * n * 100) / 100;
+    }
     function cancelEdit() { editing.value = false; draft.value = null; }
     async function save() {
       saving.value = true;
@@ -1928,7 +1956,7 @@ const DetailView = {
     });
 
     return { c, d, draft, editing, tab, showPdf, pdfPage, pdfKey, pdfRef, pages, srcMode, find, saving, isPdf, cur, title, subTitle, recon,
-      startEdit, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
+      startEdit, calcTotal, PAY_MODES, PERIODIC, cancelEdit, save, setMeta, confirmReview, unconfirm, onMore, addRow, removeRow, cols, basicFields, amountFields,
       findWords, shownPages, openPage, go, FIELD_KIND, TYPES, SIGNINGS, LIFECYCLES, WORKING, store, hitItem, historyRows, deptDlg, deptSel, allDepts, openDept, saveDept, askAI,
       projDlg, projSel, allProjects, projSaving, openProject, saveProject,
       RELATIONS, relDlg, relForm, relOptions, relBusy, openRelation, saveRelation, famTitle, famChange, supDlg, supSel, allSuppliers, openSupplier, saveSupplier };
@@ -1944,6 +1972,8 @@ const DetailView = {
           <span v-if="d && d.basic && d.basic.contract_no" class="mono-ish">{{ d.basic.contract_no }}</span>
           <el-tag v-if="c.contract_type" type="info" effect="plain" size="small">{{ t('t_' + c.contract_type) }}</el-tag>
           <el-tag v-if="signingOf(c)" :type="c.signing_kind === 'renewal' ? 'primary' : 'info'" effect="plain" size="small">{{ signingOf(c) }}</el-tag>
+          <el-tag v-if="c.payment_mode" type="info" effect="plain" size="small">{{ t('pm_' + c.payment_mode) }}</el-tag>
+          <el-tag v-if="c.open_ended" type="warning" effect="plain" size="small">{{ t('openYes') }}</el-tag>
           <el-tag :type="statusTag(c.status)" size="small">{{ t('s_' + c.status) }}</el-tag>
           <span v-if="c.page_count">{{ c.page_count }} {{ t('pages') }}<template v-if="c.ocr_pages"> · {{ c.ocr_pages }} {{ t('ocrPages') }}</template></span>
         </div>
@@ -2096,12 +2126,24 @@ const DetailView = {
             <template v-if="d">
               <div v-if="recon" class="recon" :class="recon.ok ? 'match' : 'mismatch'">
                 <div><div class="k">{{ t('itemsSum') }} ({{ (d.line_items || []).length }})</div><div class="v"><span class="cur">{{ cur }}</span> <span class="amt">{{ fmt(recon.sum) }}</span></div></div>
-                <div><div class="k">{{ t('contractTotal') }}</div><div class="v"><span class="cur">{{ cur }}</span> <span class="amt">{{ fmt(recon.total) }}</span></div></div>
-                <div class="diff"><div class="k">{{ recon.ok ? t('matched') : t('unmatched') }}</div><div class="v"><template v-if="recon.ok">✓</template><template v-else><span class="cur">{{ cur }}</span> <span class="amt">{{ fmt(recon.diff) }}</span></template></div></div>
+                <div><div class="k">{{ recon.fee ? t('feeFor_' + recon.mode) : t('contractTotal') }}</div><div class="v"><span class="cur">{{ cur }}</span> <span class="amt">{{ fmt(recon.total) }}</span></div></div>
+                <div class="diff"><div class="k">{{ recon.fee ? t(recon.ok ? 'matchedFee' : 'unmatchedFee') : t(recon.ok ? 'matched' : 'unmatched') }}</div><div class="v"><template v-if="recon.ok">✓</template><template v-else><span class="cur">{{ cur }}</span> <span class="amt">{{ fmt(recon.diff) }}</span></template></div></div>
               </div>
               <div class="card">
                 <h2>{{ t('totalAmount') }} <PageRef :p="d.amount && d.amount.page" /></h2>
                 <div class="grid">
+                  <div class="f" v-if="editing || (d.amount && d.amount.payment_mode)"><div class="k">{{ t('payMode') }}</div>
+                    <el-select v-if="editing" v-model="draft.amount.payment_mode" clearable :value-on-clear="null" @change="calcTotal" style="width:100%"><el-option v-for="x in PAY_MODES" :key="x" :value="x" :label="t('pm_' + x)" /></el-select>
+                    <div v-else class="v">{{ t('pm_' + d.amount.payment_mode) }}</div></div>
+                  <div class="f" v-if="editing || (d.amount && d.amount.open_ended != null)"><div class="k">{{ t('openEnded') }}</div>
+                    <el-radio-group v-if="editing" v-model="draft.amount.open_ended"><el-radio :value="true">{{ t('isYes') }}</el-radio><el-radio :value="false">{{ t('isNo') }}</el-radio></el-radio-group>
+                    <div v-else class="v">{{ t(d.amount.open_ended ? 'isYes' : 'isNo') }}</div></div>
+                  <template v-if="d.amount && PERIODIC.includes(d.amount.payment_mode)">
+                    <div class="f" v-for="k in ['period_amount', 'period_count']" :key="k" v-show="editing || d.amount[k] != null"><div class="k">{{ k === 'period_amount' ? t('feeFor_' + d.amount.payment_mode) : t('periodCount') }}</div>
+                      <FieldInput v-if="editing" :model-value="draft.amount[k]" @update:model-value="v => { draft.amount[k] = v; calcTotal(); }" :kind="k === 'period_amount' ? 'pos' : 'int'" />
+                      <div v-else class="v num">{{ fmt(d.amount[k]) }}</div></div></template>
+                  <div class="f" v-if="editing || (d.amount && d.amount.price_cap != null)"><div class="k">{{ t('priceCap') }}</div>
+                    <FieldInput v-if="editing" v-model="draft.amount.price_cap" kind="pos" /><div v-else class="v num">{{ fmt(d.amount.price_cap) }}</div></div>
                   <div class="f" v-for="[k, l] in amountFields" :key="k" v-show="editing || (d.amount && d.amount[k] != null && d.amount[k] !== '')">
                     <div class="k">{{ t(l) }}</div>
                     <FieldInput v-if="editing" v-model="draft.amount[k]" :kind="FIELD_KIND[k]" />

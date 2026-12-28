@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import db
+from . import db, pricing
 
 PROOF_DIR_NAME = "payments"                 # inside data/files
 PROOF_TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -114,7 +114,7 @@ def sync_from_extraction(cid, data, conn=None):
 
 def _sync(c, cid, data):
     data = data or {}
-    terms = [t for t in (data.get("payment_terms") or []) if isinstance(t, dict)]
+    terms = pricing.schedule(data)
     total = db.to_float((data.get("amount") or {}).get("total_amount"))
     currency = (data.get("amount") or {}).get("currency")
     existing = [dict(r) for r in c.execute("SELECT * FROM payments WHERE contract_id=?", (cid,))]
